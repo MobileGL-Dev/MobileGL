@@ -50,8 +50,9 @@ namespace MobileGL::MG_Impl::GLImpl {
     // The extensions the frontend appends to the backend's list - one list behind
     // glGetString(GL_EXTENSIONS), glGetStringi and GL_NUM_EXTENSIONS - for the given conditions:
     // shared images, YUV images that may be advertised (ClientSideExternalImageExtensionsAllowed),
-    // the ES identity, and a context created for the OpenGL ES API.
-    const Vector<const char*>& ClientSideExtensionList(Bool images, Bool external, Bool es, Bool esApi);
+    // the ES identity, a context created for the OpenGL ES API, and supported reset reporting.
+    const Vector<const char*>& ClientSideExtensionList(Bool images, Bool external, Bool es, Bool esApi,
+                                                       Bool robustness);
     // Whether the current context may list GL_OES_EGL_image_external(_essl3): a context created
     // for the OpenGL ES API, or any context outside the strict core-profile rules
     // (MG_State::IsRelaxedSemanticsActive).

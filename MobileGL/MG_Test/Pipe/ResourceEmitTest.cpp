@@ -252,9 +252,10 @@ namespace {
         ++g_spy.Flushes;
         g_spy.LastHandle = res;
     }
-    void SpyReadback(MGPipeHandle res, const MGPReadback&) {
+    Bool SpyReadback(MGPipeHandle res, const MGPReadback&) {
         ++g_spy.Readbacks;
         g_spy.LastHandle = res;
+        return true;
     }
     void SpyDestroy(MGPipeHandle res) {
         ++g_spy.Destroys;
@@ -519,7 +520,7 @@ namespace {
         MGPipeApplyResourceSubData(BufferWrite(res, 0, 64), bytes);
         MGPipeApplyBufferSubDataResident(BufferWrite(res, 64, 64), bytes);
         MGPipeApplyResourceFlushRange(MGPFlushRange{res, 0, 64, 0, 0}, bytes);
-        MGPipeApplyResourceReadback(MGPReadback{res, 0, 256});
+        EXPECT_FALSE(MGPipeApplyResourceReadback(MGPReadback{res, 0, 256}));
         EXPECT_EQ(MGPipeApplyMapPersistent(BufferHandle(res), 256, bytes), nullptr)
             << "an unregistered table declines every acquisition, which is a real answer";
         MGPipeApplyUnmapPersistent(BufferHandle(res));
@@ -542,7 +543,7 @@ namespace {
         EXPECT_EQ(g_spy.Residents, 1u);
         MGPipeApplyResourceFlushRange(MGPFlushRange{other, 0, 64, 0, 0}, bytes);
         EXPECT_EQ(g_spy.Flushes, 1u);
-        MGPipeApplyResourceReadback(MGPReadback{other, 0, 256});
+        EXPECT_TRUE(MGPipeApplyResourceReadback(MGPReadback{other, 0, 256}));
         EXPECT_EQ(g_spy.Readbacks, 1u);
         EXPECT_EQ(MGPipeApplyMapPersistent(BufferHandle(other), 256, bytes), &g_spyMapTarget)
             << "the donated pointer is the owner's answer and travels back unchanged";

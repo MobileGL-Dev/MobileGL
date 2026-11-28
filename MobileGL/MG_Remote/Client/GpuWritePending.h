@@ -6,10 +6,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 // End of Source File Header
 
-// P13 W5: the session's half of the client GPU-write set - the writeback wait and the two
-// clamps that depend on a live session's rings. The set itself (the producers, the walks,
-// the row predicates) is MG_Record's (MG_Impl/Pipe/Verb/GpuWriteSet.h): the record arm
-// keeps it in a library without a transport too.
+// Client-side ordering and size limits that depend on a live transport session.
 
 #pragma once
 #include <Includes.h>
@@ -17,20 +14,7 @@
 #include <Config.h>
 #include <MG_Impl/Pipe/Verb/GpuWriteSet.h>
 
-namespace MobileGL::MG_State::GLState {
-    class BufferObject;
-    struct ImageTextureBinding;
-} // namespace MobileGL::MG_State::GLState
-
 namespace MobileGL::MG_Remote::Client {
-
-    // ---- SyncGpuWrites' third state (CONTRACT-P5.md section 3) -----------------------
-
-    // Blocks until this buffer's OnBufferWriteback has landed. With no session - a build-split
-    // lane running monolith, and every unit case - the emission was synchronous and the answer
-    // is already in, so this returns at once; that is why it is a call rather than a loop the
-    // caller writes, because the loop would be a hang in exactly that configuration.
-    void AwaitBufferWriteback(MG_State::GLState::BufferObject& buffer);
 
     // The order a GPU-write mark is stamped with: the last command seq this session
     // published, so the work the mark stands for is in a LATER record and only a writeback

@@ -47,6 +47,13 @@ namespace MobileGL {
             virtual void SetEGLSwapInterval(Int interval);
             virtual void ReleaseEGLSurface(EGLSurface surface);
             virtual void ReleaseEGLResources();
+            void ReleaseEGLDisplay(EGLDisplay display);
+            Bool CreateEGLWindowSurfaceOnDisplay(EGLDisplay display, EGLSurface surface, const WindowHandle& handle);
+            Bool CreateEGLPbufferSurfaceOnDisplay(EGLDisplay display, EGLSurface surface, EGLint width, EGLint height);
+            virtual void RegisterEGLContext(EGLContext, Uint64, Uint64) {}
+            virtual void ReleaseEGLContext(Uint64) {}
+            virtual Uint64 SetEGLObjectShareGroup(Uint64) { return 0; }
+            virtual void BeginEGLCommands() {}
 
             void SetWindowHandle(const WindowHandle& handle);
 

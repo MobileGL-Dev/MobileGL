@@ -546,13 +546,15 @@ namespace MobileGL::MG_Remote::Server {
     // because the client needs only these calls. SwapBuffers and InitWindowSurface are
     // inproc-only frame kinds with no wire op: present travels as a record.
     Bool ServerInitializeEGLDisplay(EGLDisplay dpy, EGLint* major, EGLint* minor);
-    Bool ServerCreateEGLWindowSurface(EGLSurface surface, const MG_Backend::WindowHandle& handle);
+    Bool ServerCreateEGLWindowSurface(EGLSurface surface, const MG_Backend::WindowHandle& handle,
+                                      EGLDisplay display = EGL_NO_DISPLAY);
     Bool ServerResizeEGLWindowSurface(EGLSurface surface, Uint32 width, Uint32 height);
     // P12: `refusal`, when given, receives the server's named refusal (SurfaceModeMismatch for a
     // pbuffer in an on-screen session), None otherwise. `flags`: kPbufferFlagSurfacelessStandIn
     // for the hidden pbuffer of a surfaceless make-current, which takes no surface mode.
     Bool ServerCreateEGLPbufferSurface(EGLSurface surface, EGLint width, EGLint height,
-                                       SurfaceRefusalCode* refusal = nullptr, Uint32 flags = 0);
+                                       SurfaceRefusalCode* refusal = nullptr, Uint32 flags = 0,
+                                       EGLDisplay display = EGL_NO_DISPLAY);
     // P12 (on-screen server window), D1/D2. CreateWindowSurface on the SERVER's window: one frame,
     // WindowKind::ServerOwned with nativeToken 0 on the wire, no SetWindowHandle. `width`/`height`
     // is the size the client asked for (0/0 = the server window's own size); the reply carries the
@@ -564,7 +566,8 @@ namespace MobileGL::MG_Remote::Server {
         Uint32 width = 0;
         Uint32 height = 0;
     };
-    ServerOwnedWindowReply ServerCreateServerOwnedWindowSurface(EGLSurface surface, Uint32 width, Uint32 height);
+    ServerOwnedWindowReply ServerCreateServerOwnedWindowSurface(EGLSurface surface, Uint32 width, Uint32 height,
+                                                                EGLDisplay display = EGL_NO_DISPLAY);
     // P12 review fix: ResizeWindowSurface for a surface created on the server's window. The server
     // resizes its WINDOW (a geometry request) and replies with the window's real extent.
     ServerOwnedWindowReply ServerResizeServerOwnedWindowSurface(EGLSurface surface, Uint32 width, Uint32 height);

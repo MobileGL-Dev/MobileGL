@@ -1365,17 +1365,17 @@ TEST_F(TextureTest, ExternalImageExtensionNamesStayOffStrictDesktopContexts) {
         return std::any_of(list.begin(), list.end(), [&](const char* n) { return std::strcmp(n, name) == 0; });
     };
     // Strict desktop: the caller passes external=false (see ClientSideExtensions).
-    const auto& desktop = ClientSideExtensionList(true, false, false, false);
+    const auto& desktop = ClientSideExtensionList(true, false, false, false, true);
     for (const char* name : desktop) {
         if (std::strstr(name, "OES") != nullptr) EXPECT_STREQ(name, "GL_OES_EGL_image");
     }
     EXPECT_TRUE(contains(desktop, "GL_ARB_robustness"));
 
-    const auto& relaxedDesktop = ClientSideExtensionList(true, true, false, false);
+    const auto& relaxedDesktop = ClientSideExtensionList(true, true, false, false, true);
     EXPECT_TRUE(contains(relaxedDesktop, "GL_OES_EGL_image_external"));
     EXPECT_TRUE(contains(relaxedDesktop, "GL_OES_EGL_image_external_essl3"));
 
-    const auto& es = ClientSideExtensionList(true, true, false, true);
+    const auto& es = ClientSideExtensionList(true, true, false, true, true);
     EXPECT_TRUE(contains(es, "GL_OES_EGL_image_external"));
     EXPECT_TRUE(contains(es, "GL_OES_EGL_image_external_essl3"));
     EXPECT_TRUE(contains(es, "GL_KHR_robustness"));

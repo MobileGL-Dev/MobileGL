@@ -201,7 +201,7 @@ namespace MobileGL::MG_Remote::Client {
         // P12 (D1): unless the window is the SERVER's - then there is no handle of ours to tell.
         if (MG_Config::ServerOwnedWindowSurfaces()) return CreateServerOwnedWindowSurface(surface, handle);
         Server::ServerSetWindowHandle(handle);
-        if (!Server::ServerCreateEGLWindowSurface(surface, handle)) return false;
+        if (!Server::ServerCreateEGLWindowSurface(surface, handle, EGLRegistry().RegistrationDisplay())) return false;
         // The server's surface init published the default framebuffer's shape as a
         // surface-changed EVENT (P5c ev): DirectGLES' depth/stencil format, Magma's
         // swapchain extent. Apply it NOW - the RPC's return is a moment the apply thread
@@ -281,9 +281,13 @@ namespace MobileGL::MG_Remote::Client {
         return CreatePbufferOnServer(surface, width, height, /*standIn=*/false);
     }
 
-    Bool BackendObject_Remote::CreateEGLSurfacelessStandIn(EGLSurface surface, EGLint width, EGLint height) {
-        if (!CreatePbufferOnServer(surface, width, height, /*standIn=*/true)) return false;
+    Bool BackendObject_Remote::CreateEGLSurfacelessStandIn(EGLDisplay display, EGLSurface surface, EGLint width,
+                                                           EGLint height) {
         const auto lock = EGLRegistry().Lock();
+        const auto previousDisplay = EGLRegistry().SetRegistrationDisplay(display);
+        const Bool created = CreatePbufferOnServer(surface, width, height, /*standIn=*/true);
+        EGLRegistry().SetRegistrationDisplay(previousDisplay);
+        if (!created) return false;
         m_standInSurfaces.insert(surface);
         return true;
     }
@@ -292,7 +296,8 @@ namespace MobileGL::MG_Remote::Client {
         WaitForApplyBeforeEglForwarder("CreateEGLPbufferSurface");
         Server::SurfaceRefusalCode refusal = Server::SurfaceRefusalCode::None;
         if (!Server::ServerCreateEGLPbufferSurface(surface, width, height, &refusal,
-                                                   standIn ? Server::kPbufferFlagSurfacelessStandIn : 0u)) {
+                                                   standIn ? Server::kPbufferFlagSurfacelessStandIn : 0u,
+                                                   EGLRegistry().RegistrationDisplay())) {
             if (refusal == Server::SurfaceRefusalCode::SurfaceModeMismatch) {
                 // P12 (D4), named on THIS side too: the server logged its half.
                 MGLOG_E("MG_Remote client: SurfaceModeMismatch - eglCreatePbufferSurface (%dx%d) in a session "
@@ -322,8 +327,8 @@ namespace MobileGL::MG_Remote::Client {
 
     Bool BackendObject_Remote::CreateServerOwnedWindowSurface(EGLSurface surface,
                                                               const MG_Backend::WindowHandle& handle) {
-        const Server::ServerOwnedWindowReply reply =
-            Server::ServerCreateServerOwnedWindowSurface(surface, handle.Width, handle.Height);
+        const Server::ServerOwnedWindowReply reply = Server::ServerCreateServerOwnedWindowSurface(
+            surface, handle.Width, handle.Height, EGLRegistry().RegistrationDisplay());
         if (!reply.ok) {
             // P12: FAILS BY NAME ON THIS SIDE TOO. The server logged its reason; the reply's refusal
             // code is what lets this line say the same thing instead of "ok=false".
@@ -498,10 +503,8 @@ namespace MobileGL::MG_Remote::Client {
         m_sessionSharedImages.clear();
         // The display the application initialized is initialized on the new server too: its
         // surfaces and contexts are created against it from here on.
-        if (EGLRegistry().DisplayInitialized()) {
-            EGLint major = 0;
-            EGLint minor = 0;
-            if (!Server::ServerInitializeEGLDisplay(EGLRegistry().Display(), &major, &minor)) {
+        for (const EGLDisplay display : EGLRegistry().InitializedDisplays()) {
+            if (!Server::ServerInitializeEGLDisplay(display, nullptr, nullptr)) {
                 MGLOG_E("MG_Remote client: the fresh session's server did not initialize the display; "
                         "surfaces and contexts on it will fail");
             }
@@ -522,7 +525,8 @@ namespace MobileGL::MG_Remote::Client {
         const char* kind = "pbuffer";
         if (state.Kind == MG_Backend::EGLSurfaceRegistry::SurfaceKind::Pbuffer) {
             const Uint32 flags = m_standInSurfaces.count(surface) != 0 ? Server::kPbufferFlagSurfacelessStandIn : 0u;
-            recreated = Server::ServerCreateEGLPbufferSurface(surface, state.Width, state.Height, nullptr, flags);
+            recreated = Server::ServerCreateEGLPbufferSurface(surface, state.Width, state.Height, nullptr, flags,
+                                                              state.Display);
         } else if (ClientSession::IsServerOwnedWindowSurface(surface)) {
             kind = "server-owned window";
             // The window is asked for what the application asked for (its own size for a surface
@@ -531,7 +535,7 @@ namespace MobileGL::MG_Remote::Client {
             const Uint32 wantWidth = requested != m_serverOwnedRequests.end() ? requested->second.first : 0u;
             const Uint32 wantHeight = requested != m_serverOwnedRequests.end() ? requested->second.second : 0u;
             const Server::ServerOwnedWindowReply reply =
-                Server::ServerCreateServerOwnedWindowSurface(surface, wantWidth, wantHeight);
+                Server::ServerCreateServerOwnedWindowSurface(surface, wantWidth, wantHeight, state.Display);
             recreated = reply.ok;
             if (recreated && reply.width != 0 && reply.height != 0) {
                 if (MG_State::pEGLContext) {
@@ -544,7 +548,7 @@ namespace MobileGL::MG_Remote::Client {
         } else {
             kind = "window";
             Server::ServerSetWindowHandle(state.Window);
-            recreated = Server::ServerCreateEGLWindowSurface(surface, state.Window);
+            recreated = Server::ServerCreateEGLWindowSurface(surface, state.Window, state.Display);
         }
         if (!recreated) {
             MGLOG_E("MG_Remote client: the %s surface %p (%dx%d) of a lost session could not be re-created on "

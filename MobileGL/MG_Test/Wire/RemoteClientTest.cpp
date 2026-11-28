@@ -6,16 +6,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 // End of Source File Header
 
-// P5 package c1's suite: the 73-slot emit table, the caps mirror and R-8's liveness gates.
-// The helper cases below are supplemented by RemoteClientControls.inc: installed producers
-// over a live session, with adversarial peer replies and a repeated-make-current control.
-//
-// IT LINKS gtest RATHER THAN gtest_main AND CARRIES ITS OWN main(), for PipeWireCodecTest's and
-// PipeInputsTest's reason: the Fatal arms report through MGLOG_F + std::abort, and MGLOG_F
-// writes to STDOUT and to a named file, NEVER to stderr - so EXPECT_DEATH's stderr regex could
-// only ever match the empty string. A case that drives one FORKS and reads the Fatal line back
-// out of a log file this process names before anything logs. That is what makes each control
-// assert ITS OWN failure string (R-16) instead of asserting that something, somewhere, died.
+// Unit coverage for the emit table and capability gates. RemoteClientControls.inc exercises
+// installed producers over a live session.
+// Forked controls read the diagnostic from a named log because the logger can omit stderr.
 
 #include <gtest/gtest.h>
 #include <MG_Util/Debug/Log.h>
@@ -45,6 +38,8 @@
 #include <MG_Remote/Client/EmitTables.h>
 #include <MG_Remote/Client/WireTables.h>
 #include <MG_Remote/Client/ClientSession.h>
+#include <MG_Remote/Client/GpuWritePending.h>
+#include <MG_State/GLState/BufferState/BufferObject.h>
 #include <MG_State/GLState/BufferState/PersistentMapTracker.h>
 #include <MG_Remote/Client/BackendObject_Remote.h>
 #include <MG_Remote/Server/ServerLoop.h>
@@ -65,6 +60,7 @@
 #include <MG_Impl/GLImpl/Framebuffer/GL_Framebuffer.h>
 #include <MG_Impl/GLImpl/Drawing/GL_Drawing.h>
 #include <MG_Impl/GLImpl/RenderState/GL_RenderState.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <thread>

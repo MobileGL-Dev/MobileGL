@@ -37,6 +37,31 @@ namespace MobileGL::MG_Backend {
         m_egl.ReleaseSurface(surface);
     }
 
+    Bool BackendObject::CreateEGLWindowSurfaceOnDisplay(EGLDisplay display, EGLSurface surface,
+                                                        const WindowHandle& handle) {
+        const auto lock = m_egl.Lock();
+        const auto previous = m_egl.SetRegistrationDisplay(display);
+        const Bool created = CreateEGLWindowSurface(surface, handle);
+        m_egl.SetRegistrationDisplay(previous);
+        return created;
+    }
+
+    Bool BackendObject::CreateEGLPbufferSurfaceOnDisplay(EGLDisplay display, EGLSurface surface, EGLint width,
+                                                         EGLint height) {
+        const auto lock = m_egl.Lock();
+        const auto previous = m_egl.SetRegistrationDisplay(display);
+        const Bool created = CreateEGLPbufferSurface(surface, width, height);
+        m_egl.SetRegistrationDisplay(previous);
+        return created;
+    }
+
+    void BackendObject::ReleaseEGLDisplay(EGLDisplay display) {
+        const auto lock = m_egl.Lock();
+        for (const EGLSurface surface : m_egl.SurfacesOnDisplay(display))
+            ReleaseEGLSurface(surface);
+        m_egl.ReleaseDisplay(display);
+    }
+
     void BackendObject::ReleaseEGLResources() {
         m_egl.ReleaseAll();
     }

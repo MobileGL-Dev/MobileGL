@@ -367,25 +367,28 @@ namespace MobileGL {
             }
 
             void EGLContext::ReleaseDisplayObjects(EGLDisplayHandle display) {
-                Vector<EGLContextHandle> removedContexts;
-                for (auto contextIt = m_contexts.begin(); contextIt != m_contexts.end();) {
-                    if (contextIt->second.Display == display) {
-                        removedContexts.push_back(contextIt->first);
-                        contextIt = m_contexts.erase(contextIt);
+                for (auto it = m_contexts.begin(); it != m_contexts.end();) {
+                    if (it->second.Display != display) {
+                        ++it;
+                    } else if (m_contextOwners.find(it->first) != m_contextOwners.end()) {
+                        it->second.DestroyPending = true;
+                        ++it;
                     } else {
-                        ++contextIt;
+                        m_reapedContexts.push_back(ReapedContext{it->first, it->second.ClientContextToken,
+                                                                 it->second.ShareGroupToken,
+                                                                 Move(it->second.GLStateObject)});
+                        it = m_contexts.erase(it);
                     }
                 }
 
-                for (const auto context : removedContexts) {
-                    m_contextOwners.erase(context);
-                }
-
-                for (auto surfaceIt = m_surfaces.begin(); surfaceIt != m_surfaces.end();) {
-                    if (surfaceIt->second.Display == display) {
-                        surfaceIt = m_surfaces.erase(surfaceIt);
+                for (auto it = m_surfaces.begin(); it != m_surfaces.end();) {
+                    if (it->second.Display != display) {
+                        ++it;
+                    } else if (IsSurfaceCurrentUnlocked(it->first)) {
+                        it->second.DestroyPending = true;
+                        ++it;
                     } else {
-                        ++surfaceIt;
+                        it = m_surfaces.erase(it);
                     }
                 }
 
@@ -413,28 +416,7 @@ namespace MobileGL {
                         ++imageIt;
                     }
                 }
-
-                for (auto threadIt = m_threadCurrents.begin(); threadIt != m_threadCurrents.end();) {
-                    if (threadIt->second.Display == display) {
-                        if (threadIt->second.Context != nullptr) {
-                            auto ownerIt = m_contextOwners.find(threadIt->second.Context);
-                            if (ownerIt != m_contextOwners.end() && ownerIt->second == threadIt->first) {
-                                m_contextOwners.erase(ownerIt);
-                            }
-                        }
-                        // Only the CALLING thread's TLS is reachable from here - another
-                        // thread's current is dropped from the table, and its own next EGL
-                        // call re-establishes the binding.
-                        if (threadIt->first == CurrentThreadKey() && threadIt->second.RestoreThreadGLState) {
-                            pGLContext = Move(threadIt->second.RestoreThreadGLState);
-                        }
-                        threadIt = m_threadCurrents.erase(threadIt);
-                    } else {
-                        ++threadIt;
-                    }
-                }
             }
-
             EGLContext::EGLDisplayHandle EGLContext::GetDisplay(NativeDisplayType nativeDisplay) {
                 const std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 return GetOrCreateDisplay(ToNativeKey(nativeDisplay), EGL_NONE);
@@ -746,7 +728,7 @@ namespace MobileGL {
 
             EGLContext::EGLContextHandle EGLContext::CreateContext(EGLDisplayHandle display, EGLConfigHandle config,
                                                                    EGLContextHandle shareCtx, const EGLint* attribList,
-                                                                   Bool deferGLState) {
+                                                                   Bool deferGLState, Bool allowResetNotification) {
                 const std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 const auto* displayObject = TryGetDisplay(display);
                 if (!displayObject) {
@@ -785,6 +767,10 @@ namespace MobileGL {
                         }
                         resetStrategy = *value;
                     }
+                }
+                if (resetStrategy == EGL_LOSE_CONTEXT_ON_RESET && !allowResetNotification) {
+                    SetError(EGL_BAD_MATCH);
+                    return nullptr;
                 }
                 if (shareCtx != nullptr) {
                     const auto* shared = TryGetContext(shareCtx);
@@ -1493,7 +1479,7 @@ namespace MobileGL {
             }
 
             Bool EGLContext::MakeCurrent(EGLDisplayHandle display, EGLSurfaceHandle draw, EGLSurfaceHandle read,
-                                         EGLContextHandle context) {
+                                         EGLContextHandle context, Bool validateOnly) {
                 const std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 const Bool releaseCurrentRequest =
                     draw == EGL_NO_SURFACE && read == EGL_NO_SURFACE && context == nullptr;
@@ -1505,12 +1491,8 @@ namespace MobileGL {
                             SetError(EGL_BAD_DISPLAY);
                             return false;
                         }
-                        if (!displayObject->Initialized) {
-                            SetError(EGL_NOT_INITIALIZED);
-                            return false;
-                        }
                     }
-                    ReleaseThreadUnlocked(threadKey);
+                    if (!validateOnly) ReleaseThreadUnlocked(threadKey);
                     return true;
                 }
 
@@ -1559,6 +1541,8 @@ namespace MobileGL {
                     }
                 }
 
+                if (validateOnly) return true;
+
                 // P14 S3: whatever this thread's GL state was before the first EGL context was
                 // bound to it is what a later release goes back to.
                 SharedPtr<GLState::GLContext> restoreThreadGLState;
@@ -1593,7 +1577,10 @@ namespace MobileGL {
 
             void EGLContext::ReleaseThread() {
                 const std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                ReleaseThreadUnlocked(CurrentThreadKey());
+                const auto thread = CurrentThreadKey();
+                ReleaseThreadUnlocked(thread);
+                m_threadErrors.erase(thread);
+                m_threadBoundAPI.erase(thread);
             }
 
             EGLContext::EGLContextHandle EGLContext::GetCurrentContext() const {

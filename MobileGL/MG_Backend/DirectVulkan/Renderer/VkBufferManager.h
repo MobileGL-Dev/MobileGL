@@ -92,7 +92,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
                                  const void* initialBytes);
         void WriteWireBuffer(MG_Pipe::MGPipeHandle res, Uint64 offset, Uint64 size, const void* bytes);
         void FlushWireBuffer(MG_Pipe::MGPipeHandle res, Uint64 offset, Uint64 size, const void* bytes);
-        void ReadbackWireBuffer(MG_Pipe::MGPipeHandle res, Uint64 offset, Uint64 size);
+        Bool ReadbackWireBuffer(MG_Pipe::MGPipeHandle res, Uint64 offset, Uint64 size);
         void DestroyWireBuffer(MG_Pipe::MGPipeHandle res);
         // P11 B2 (T0): make the client's AHardwareBuffer `ahb` (a BLOB of `size` bytes) buffer
         // `res`'s store - a VkBuffer on memory imported through

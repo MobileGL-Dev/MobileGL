@@ -1631,6 +1631,7 @@ namespace MobileGL::MG_Pipe {
     }
 
     void MGPipeSetResourceOps(const MGPipeResourceOps* ops) {
+        if (g_resourceOps != ops) MGPipeRevokeAllResidentBuffers();
         g_resourceOps = ops;
     }
     const MGPipeResourceOps* MGPipeGetResourceOps() {
@@ -2413,9 +2414,9 @@ namespace MobileGL::MG_Pipe {
         }
     }
 
-    void MGPipeApplyResourceReadback(const MGPReadback& record) {
+    Bool MGPipeApplyResourceReadback(const MGPReadback& record) {
         MGPipeResourceRecord* stored = ResolveResource("resource_readback", record.Res);
-        if (stored == nullptr) return;
+        if (stored == nullptr) return false;
 
         const char* fault = BufferRangeFault(record.Offset, record.Size, stored->Desc.Width);
         if (fault != nullptr) {
@@ -2425,29 +2426,14 @@ namespace MobileGL::MG_Pipe {
                                  record.Res.Slot, record.Res.Gen, stored->Desc.GlNameForDiag, fault,
                                  static_cast<unsigned long long>(record.Offset),
                                  static_cast<unsigned long long>(record.Size), stored->Desc.Width);
-            return;
+            return false;
         }
-        // The readback READS the store this flag describes, so it is one of the calls whose
-        // answer would change silently the day a producer sets it (D-A4).
         PinNoLiveHostWrites(*stored, record.Res, "resource_readback");
 
-        // NO SERIAL MOVES. A readback does not mutate the resource; it produces host bytes out
-        // of it. Bumping here would tell the backend twin its store had changed and buy a
-        // re-upload of what it had just been read out of.
-        //
-        // THE ANSWER TRAVELS BACK THROUGH THE REVERSE CHANNEL, NOT THROUGH THIS FUNCTION, and
-        // the applier's contribution to that is the ORDER: the hook is called synchronously
-        // and this returns only once it has finished, so the writeback into the client's
-        // shadow and the mutation-epoch bump that must follow it have both happened before the
-        // caller reads. The epoch bump stays server-side and happens AFTER the writeback,
-        // never before - a rule the reverse channel needs as much as the forward one, because
-        // a bump that overtook its writeback would leave the draw-clean memo stale behind it.
-        //
-        // With no table registered nothing answers, and nothing asks either: the frontend is
-        // still on the path this call replaces.
-        if (g_resourceOps != nullptr && g_resourceOps->Readback != nullptr) {
-            g_resourceOps->Readback(record.Res, record);
-        }
+        // Readback changes no resource serial. The synchronous hook delivers the bytes or
+        // synchronizes shared memory before reporting success.
+        return g_resourceOps != nullptr && g_resourceOps->Readback != nullptr &&
+               g_resourceOps->Readback(record.Res, record);
     }
 
     void MGPipeApplyResourceDestroy(const MGPHandleOnly& handle) {
@@ -2523,19 +2509,7 @@ namespace MobileGL::MG_Pipe {
         PinNoLiveHostWrites(*record, handle.Handle, "map_persistent");
 
 #if MOBILEGL_BUILD_DISAGGREGATED
-        // R-6: A SPLIT BUILD RUNS AT TIER T2 AND DECLINES EVERY ACQUISITION, ALWAYS.
-        //
-        // The mint returns a raw void* that the client stores as the store's base
-        // (BufferObject.cpp:238 / :603 / :658). Across a process boundary that address is
-        // meaningless, and under `inproc` it is WORSE than meaningless: it happens to work,
-        // so a lane that kept adoption alive would be green for a reason spawn cannot
-        // reproduce, and persistent-map-push - an exit-gate counter - would be structurally
-        // zero (PipeStats.cpp says so in as many words). Forcing T2 here rather than at the
-        // three client call sites is what keeps `mpr` identical between the arms: the
-        // roundtrip is COUNTED above, unconditionally, because a decline costs the same round
-        // trip as a mint.
-        //
-        // The frontend already tolerates a decline in all three places, and has since P3a.
+        // The emulated tier has its own shadow and never borrows a backend pointer.
         if (MG_Config::Transport != MG_Config::TransportMode::Monolith && MG_Remote::Client::AdoptTierIsEmulate()) {
             return nullptr;
         }
@@ -2554,7 +2528,10 @@ namespace MobileGL::MG_Pipe {
         // An adopted store has no live host writer to announce: the client writes the store's
         // own memory and tells the applier nothing (BufferObject::NotePersistentMapStateChanged
         // sends no falling edge for it), so the rising edge the map published ends here.
-        if (base != nullptr) record->HasLiveHostWrites = false;
+        if (base != nullptr) {
+            record->HasLiveHostWrites = false;
+            MGPipeNoteResidentMapBase(handle.Handle, base);
+        }
         return base;
     }
 
@@ -2628,7 +2605,10 @@ namespace MobileGL::MG_Pipe {
         PinNoLiveHostWrites(*record, handle.Handle, "donate_in_process");
         if (g_resourceOps == nullptr || g_resourceOps->DonateInProcess == nullptr) return nullptr;
         void* base = g_resourceOps->DonateInProcess(handle.Handle, record->Desc.Width);
-        if (base != nullptr) record->HasLiveHostWrites = false; // as map_persistent's mint
+        if (base != nullptr) {
+            record->HasLiveHostWrites = false;
+            MGPipeNoteResidentMapBase(handle.Handle, base);
+        }
         return base;
     }
 #endif

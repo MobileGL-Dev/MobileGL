@@ -1137,7 +1137,8 @@ namespace MobileGL::MG_Backend::DirectGLES {
         const SizeT commandBytes = commandOffset + static_cast<SizeT>(stride) * static_cast<SizeT>(maxdrawcount - 1) +
                                    sizeof(DrawElementsIndirectCommand);
         auto* drawResource = BufferImpl::FindBufferResourceForHandle(applierState.VerbIndirectBuffer);
-        auto* paramResource = BufferImpl::FindBufferResourceForHandle(applierState.VerbIndirectParameterBuffer);
+        auto* paramResource =
+            BufferImpl::EnsureBufferResourceForHandle(nullptr, applierState.VerbIndirectParameterBuffer);
         // P8-C: the count is CONSUMED here, so the parameter buffer is made current first
         // (a store a shader wrote on this side is read back); the command buffer only gets a
         // first copy when it has none - its fields are made current by the executor, and
@@ -1249,7 +1250,8 @@ namespace MobileGL::MG_Backend::DirectGLES {
         const SizeT commandBytes = commandOffset + static_cast<SizeT>(stride) * static_cast<SizeT>(maxdrawcount - 1) +
                                    sizeof(DrawArraysIndirectCommand);
         auto* drawResource = BufferImpl::FindBufferResourceForHandle(applierState.VerbIndirectBuffer);
-        auto* paramResource = BufferImpl::FindBufferResourceForHandle(applierState.VerbIndirectParameterBuffer);
+        auto* paramResource =
+            BufferImpl::EnsureBufferResourceForHandle(nullptr, applierState.VerbIndirectParameterBuffer);
         // P8-C: the count is CONSUMED here, so the parameter buffer is made current first
         // (a store a shader wrote on this side is read back); the command buffer only gets a
         // first copy when it has none - its fields are made current by the executor, and

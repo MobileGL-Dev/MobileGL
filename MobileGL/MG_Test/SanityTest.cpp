@@ -4216,21 +4216,22 @@ TEST(DirectGLESSlotTable, ASavedCopyOfARealRegistryDropsTheTwinOnTheSameNotice) 
         << "the saved copy kept the dead texture's twin - the dispatcher told one holder only";
 }
 
-// P5 b1's half of the case above: THE PIN IS LIFTED, AND THIS IS WHAT REPLACED IT.
-//
-// The case above exists because answering the live-map question from HasLiveHostWrites alone
-// read draw-CLEAN forever. P5 gives that field a producer and retires the last frontend read
-// in IsBufferDrawCleanByHandle under split, because under a spawn there is no frontend object
-// on that side to ask.
-//
-// EVERYTHING THE CASE OBSERVES IS WRITTEN BY THE PRODUCER, NOT BY THE CASE. A first cut of
-// this test set `record.HasLiveHostWrites = true` by hand and therefore passed with the
-// producer deleted - a test that constructs the state it is supposed to be observing cannot
-// fail for the reason it exists. So the resource subsystem is armed with an empty ops table
-// (MG_Test/Pipe's PushArm shape), the map and the unmap are made through the ordinary
-// frontend entry points, and the record is only ever READ. Delete
-// BufferObject::NotePersistentMapStateChanged's emission, or PipeFill.cpp's
-// `record.HasLiveHostWrites = ...`, and this goes red.
+TEST(DirectGLESBufferDrawProbe, CpuReadsRejectStaleMappedBacking) {
+    using namespace MobileGL;
+    using namespace MobileGL::MG_Backend::DirectGLES::BufferImpl;
+    Uint8 mapByte = 1, shadowByte = 2;
+    GLESBufferResource resource;
+    resource.persistentMapped = true;
+    resource.persistentPtr = &mapByte;
+    resource.contextGeneration = CurrentBufferContextGeneration();
+    EXPECT_EQ(SplitHostBytesForCpuRead(resource, {}, "test"), &mapByte);
+    --resource.contextGeneration;
+    EXPECT_EQ(SplitHostBytes(resource), nullptr);
+    EXPECT_EQ(SplitHostBytesForCpuRead(resource, {}, "test"), nullptr);
+    resource.hostBytes = &shadowByte;
+    EXPECT_EQ(SplitHostBytesForCpuRead(resource, {}, "test"), &shadowByte);
+}
+
 TEST(DirectGLESBufferDrawProbe, UnderSplitTheRecordAloneAnswersTheLiveHostMapQuestion) {
     using namespace MobileGL;
     using namespace MobileGL::MG_Backend::DirectGLES;

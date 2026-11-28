@@ -28,6 +28,14 @@
 
 namespace MobileGL::MG_Backend::DirectGLES {
     namespace {
+        Bool UsesLocalEGLContexts() {
+#if MOBILEGL_BUILD_DISAGGREGATED
+            return MG_Config::Transport == MG_Config::TransportMode::Monolith;
+#else
+            return true;
+#endif
+        }
+
         Bool IsReleaseCurrentRequest(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx) {
             (void)dpy;
             return draw == EGL_NO_SURFACE && read == EGL_NO_SURFACE && ctx == EGL_NO_CONTEXT;
@@ -995,6 +1003,14 @@ namespace MobileGL::MG_Backend::DirectGLES {
 
     Bool BackendObject_DirectGLES::InitWindowSurface() {
         const EGLSurface activating = EGLRegistry().ActivatingSurface();
+        if (UsesLocalEGLContexts() && activating != EGL_NO_SURFACE) {
+            if (m_nativeSurfaces.find(activating) != m_nativeSurfaces.end()) return true;
+            EGLSurface native = EGL_NO_SURFACE;
+            auto window = reinterpret_cast<NativeWindowType>(EGLRegistry().CurrentWindowHandle().Handle);
+            if (!DirectGLES::InitWindowSurface(window, &native)) return false;
+            m_nativeSurfaces[activating] = native;
+            return true;
+        }
         if (RebindNativeSurfaceFor(activating)) return true;
         // A suspended surface whose placeholder went: another placeholder - never the window, which
         // is gone.
@@ -1103,13 +1119,10 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // and its objects. ResetRuntimeState still runs because the registry's per-surface
         // bookkeeping (which surface is active, which threads made it current) does describe the
         // surface that is being replaced.
+        if (UsesLocalEGLContexts()) return BackendObject::CreateEGLWindowSurface(surface, handle);
+#if MOBILEGL_BUILD_DISAGGREGATED
         const EGLSurface previous = egl.HasActiveSurface() ? egl.ActiveSurface() : EGL_NO_SURFACE;
         const EGLSurface previousNativeDraw = DirectGLES::CurrentContextDrawSurface();
-        if (egl.HasActiveSurface()) {
-            egl.ResetRuntimeState();
-        }
-
-#if MOBILEGL_BUILD_DISAGGREGATED
         // ID-54 / ID-67: the surface's creation bound natively (InitWindowSurface -> MakeCurrent);
         // the first virtual tuple adopts that bind. On failure nothing is known to be bound. The
         // pull arm below is the original statement, byte for byte (G1).
@@ -1145,11 +1158,9 @@ namespace MobileGL::MG_Backend::DirectGLES {
 
         // P14 S4: as for the window surface above - the native context is the (session, context
         // token) tuple's and survives a surface switch. This used to be DestroyEGLContext().
+        if (UsesLocalEGLContexts()) return BackendObject::CreateEGLPbufferSurface(surface, width, height);
         const EGLSurface previous = egl.HasActiveSurface() ? egl.ActiveSurface() : EGL_NO_SURFACE;
         const EGLSurface previousNativeDraw = DirectGLES::CurrentContextDrawSurface();
-        if (egl.HasActiveSurface()) {
-            egl.ResetRuntimeState();
-        }
 
         // ID-54 / ID-67: as for the window surface - InitPbufferSurface bound natively. The pull
         // arm below is the original statement, byte for byte (G1).
@@ -1172,8 +1183,8 @@ namespace MobileGL::MG_Backend::DirectGLES {
         if (!record || record->Kind != EGLSurfaceRegistry::SurfaceKind::Pbuffer || native == m_nativeSurfaces.end()) {
             return BackendObject::ResizeEGLWindowSurface(surface, width, height);
         }
-        // A pbuffer has no resize: the client surface gets a new native pbuffer at the new size,
-        // and every context that drew to the old one draws to the new one.
+        // Replacing a current pbuffer requires a bind on its owning thread.
+        if (UsesLocalEGLContexts() && EGLRegistry().IsCurrentOnOtherThread(surface)) return false;
         const EGLint w = static_cast<EGLint>(std::max<Uint32>(width, 1));
         const EGLint h = static_cast<EGLint>(std::max<Uint32>(height, 1));
         const EGLSurface replacement = DirectGLES::CreateSessionPbuffer(w, h);
@@ -1181,19 +1192,56 @@ namespace MobileGL::MG_Backend::DirectGLES {
             MGLOG_E("ResizeEGLWindowSurface: no %dx%d pbuffer could replace the old drawable", w, h);
             return false;
         }
-        DirectGLES::ReplaceSessionSurface(native->second, replacement);
+        if (!DirectGLES::ReplaceSessionSurface(native->second, replacement)) {
+            DirectGLES::DestroySessionSurface(replacement);
+            return false;
+        }
         native->second = replacement;
         return BackendObject::ResizeEGLWindowSurface(surface, width, height);
     }
 
     Bool BackendObject_DirectGLES::InitPbufferSurface(EGLint width, EGLint height) {
         const EGLSurface activating = EGLRegistry().ActivatingSurface();
+        if (UsesLocalEGLContexts() && activating != EGL_NO_SURFACE) {
+            if (m_nativeSurfaces.find(activating) != m_nativeSurfaces.end()) return true;
+            EGLSurface native = EGL_NO_SURFACE;
+            if (!DirectGLES::InitPbufferSurface(width, height, &native)) return false;
+            m_nativeSurfaces[activating] = native;
+            return true;
+        }
         if (RebindNativeSurfaceFor(activating)) return true;
         if (!DirectGLES::InitPbufferSurface(width, height)) return false;
         if (activating != EGL_NO_SURFACE) {
             m_nativeSurfaces[activating] = DirectGLES::CurrentSessionDrawSurface();
         }
         return true;
+    }
+
+    void BackendObject_DirectGLES::RegisterEGLContext(EGLContext context, Uint64 token, Uint64 shareGroup) {
+        const auto lock = EGLRegistry().Lock();
+        m_contexts.insert_or_assign(context, ContextIdentity{token, shareGroup});
+    }
+
+    void BackendObject_DirectGLES::ReleaseEGLContext(Uint64 token) {
+        const auto lock = EGLRegistry().Lock();
+        const auto it = std::find_if(m_contexts.begin(), m_contexts.end(),
+                                     [token](const auto& entry) { return entry.second.Token == token; });
+        if (it == m_contexts.end()) return;
+        const Uint64 shareGroup = it->second.ShareGroup;
+        m_contexts.erase(it);
+        const Bool groupLives = std::any_of(m_contexts.begin(), m_contexts.end(), [shareGroup](const auto& entry) {
+            return entry.second.ShareGroup == shareGroup;
+        });
+        if (!groupLives) BufferImpl::OnShareGroupDestroyed(0, shareGroup);
+        DirectGLES::DestroyNativeContextFor(token);
+    }
+
+    Uint64 BackendObject_DirectGLES::SetEGLObjectShareGroup(Uint64 shareGroup) {
+        return DirectGLES::SetMonolithObjectShareGroup(shareGroup);
+    }
+
+    void BackendObject_DirectGLES::BeginEGLCommands() {
+        DirectGLES::BeginMonolithCommands();
     }
 
     Bool BackendObject_DirectGLES::MakeEGLCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx) {
@@ -1211,16 +1259,38 @@ namespace MobileGL::MG_Backend::DirectGLES {
             return false;
         }
         const EGLSurfaceRegistry& egl = EGLRegistry();
-        if (!egl.DisplayInitialized() || egl.Display() != dpy) {
+        if (!egl.DisplayInitialized(dpy)) {
             MGLOG_E("MakeEGLCurrent failed: EGL display mismatch or not initialized");
             return false;
         }
-        if (!egl.HasActiveSurface()) {
-            MGLOG_E("MakeEGLCurrent failed: EGL surface is not initialized");
+        if (!egl.IsRegistered(draw)) {
+            MGLOG_E("MakeEGLCurrent failed: EGL surface is not registered");
             return false;
         }
-        if (draw == EGL_NO_SURFACE || read == EGL_NO_SURFACE || ctx == EGL_NO_CONTEXT) {
+        if (draw == EGL_NO_SURFACE || draw != read || ctx == EGL_NO_CONTEXT) {
             MGLOG_E("MakeEGLCurrent failed: draw/read/context is invalid");
+            return false;
+        }
+
+        if (const auto identity = m_contexts.find(ctx); identity != m_contexts.end()) {
+            const auto record = egl.Find(draw);
+            const auto native = m_nativeSurfaces.find(draw);
+            if (!record || record->Display != dpy || record->DestroyPending || native == m_nativeSurfaces.end())
+                return false;
+            const auto oldBinding = egl.CurrentOn(std::this_thread::get_id());
+            if (!DirectGLES::BindMonolithNativeContext(identity->second.Token, identity->second.ShareGroup,
+                                                       native->second))
+                return false;
+            if (BackendObject::MakeEGLCurrent(dpy, draw, read, ctx)) return true;
+            if (oldBinding) {
+                const auto previous = m_contexts.find(oldBinding->Context);
+                const auto previousNative = m_nativeSurfaces.find(oldBinding->DrawSurface);
+                if (previous != m_contexts.end() && previousNative != m_nativeSurfaces.end() &&
+                    DirectGLES::BindMonolithNativeContext(previous->second.Token, previous->second.ShareGroup,
+                                                          previousNative->second))
+                    return false;
+            }
+            (void)DirectGLES::ReleaseCurrent();
             return false;
         }
 

@@ -65,7 +65,7 @@ namespace MobileGL {
                 // first (the server must know the context before anything is filed under it).
                 EGLContextHandle CreateContext(EGLDisplayHandle display, EGLConfigHandle config,
                                                EGLContextHandle shareCtx, const EGLint* attribList,
-                                               Bool deferGLState = false);
+                                               Bool deferGLState = false, Bool allowResetNotification = true);
                 Bool BuildContextGLState(EGLContextHandle context);
                 // EGL 1.5 3.7.2: a context current to some thread is not destroyed until it is no
                 // longer current. Such a destroy answers true with `*deferred` set: the handle is
@@ -154,7 +154,7 @@ namespace MobileGL {
 
                 // Current
                 Bool MakeCurrent(EGLDisplayHandle display, EGLSurfaceHandle draw, EGLSurfaceHandle read,
-                                 EGLContextHandle context);
+                                 EGLContextHandle context, Bool validateOnly = false);
                 void ReleaseThread();
                 EGLContextHandle GetCurrentContext() const;
                 EGLDisplayHandle GetCurrentDisplay() const;

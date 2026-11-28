@@ -752,7 +752,7 @@ namespace MobileGL::MG_Record {
     // predicate exists to have. Item 1 made that guard two loads instead, which is cheaper than
     // the reorder would have been and costs nothing in meaning.
     Bool PersistentMapTracker::IsLivePersistentMap(const BufferObject& buffer) {
-        if (!buffer.IsMapped()) return false;
+        if (!buffer.IsMapped() || buffer.HasLostMapping()) return false;
         // GPU-resident: the application already wrote into coherent GPU memory and there is
         // nothing to ship. At tier T2 this arm is unreachable - MapPersistent declines - but
         // the predicate must still read the chain, not the tier: a build that reaches T0/T1

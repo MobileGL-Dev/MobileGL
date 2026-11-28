@@ -177,11 +177,16 @@ namespace MobileGL::MG_Impl::GLImpl {
                 return false;
             }
 
-            if (bufferObject->IsMapped() && !(bufferObject->GetMappingAccess() & BufferMappingAccessBit::Persistent)) {
+            const SizeT clearStart = static_cast<SizeT>(offset);
+            const SizeT clearSize = static_cast<SizeT>(size);
+            const Range1D mappedRange = bufferObject->GetMappedRange();
+            if (clearSize != 0 && bufferObject->IsMapped() &&
+                !(bufferObject->GetMappingAccess() & BufferMappingAccessBit::Persistent) &&
+                clearStart < mappedRange.end && clearStart + clearSize > mappedRange.start) {
                 MG_State::pGLContext->RecordError(
                     ErrorCode::InvalidOperation,
                     MakeUnique<GenericErrorInfo>("MG_Impl/GLImpl", GetBufferOpName(op),
-                                                 "Cannot clear a non-persistently mapped buffer object."));
+                                                 "Clear range overlaps a non-persistently mapped range."));
                 return false;
             }
 
@@ -267,11 +272,7 @@ namespace MobileGL::MG_Impl::GLImpl {
         }
 
         SharedPtr<MG_State::GLState::BufferObject> GetNamedBufferObject(GLuint buffer, BufferOp op) {
-            if (!BufferImpl::ValidateBufferName(buffer, false)) return nullptr;
-            if (!MG_State::pGLContext->ValidateBufferObject(buffer)) {
-                MG_State::pGLContext->CreateBufferObject(buffer);
-            }
-            auto& bufferObject = MG_State::pGLContext->GetBufferObject(buffer);
+            const auto& bufferObject = MG_State::pGLContext->GetBufferObject(buffer);
             if (!bufferObject) {
                 MG_State::pGLContext->RecordError(
                     ErrorCode::InvalidOperation,
@@ -615,8 +616,7 @@ namespace MobileGL::MG_Impl::GLImpl {
             return GL_FALSE;
         }
 
-        bufferObject->ReleaseMemory();
-        return GL_TRUE;
+        return bufferObject->ReleaseMemory() ? GL_TRUE : GL_FALSE;
     }
 
     void* MapBufferRange_State(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) {
@@ -709,16 +709,11 @@ namespace MobileGL::MG_Impl::GLImpl {
         if (!ValidateImmutableMapAccess(bufferObject, accessBits, BufferOp::MapBufferRange)) return nullptr;
 
         if (bufferObject->IsMapped()) {
-            const auto invalidateFlags =
-                BufferMappingAccessBit::InvalidateRange | BufferMappingAccessBit::InvalidateBuffer;
-
-            if (!(accessBits & invalidateFlags)) {
-                MG_State::pGLContext->RecordError(
-                    ErrorCode::InvalidOperation,
-                    MakeUnique<GenericErrorInfo>("MG_Impl/GLImpl", "MapBufferRange_State",
-                                                 "Cannot map a buffer object that is already mapped."));
-                return nullptr;
-            }
+            MG_State::pGLContext->RecordError(
+                ErrorCode::InvalidOperation,
+                MakeUnique<GenericErrorInfo>("MG_Impl/GLImpl", "MapBufferRange_State",
+                                             "Cannot map a buffer object that is already mapped."));
+            return nullptr;
         }
 
         void* result = bufferObject->AcquireMemoryRange(
@@ -1341,15 +1336,11 @@ namespace MobileGL::MG_Impl::GLImpl {
         if (!ValidateImmutableMapAccess(bufferObject, accessBits, BufferOp::MapNamedBufferRange)) return nullptr;
 
         if (bufferObject->IsMapped()) {
-            const auto invalidateFlags =
-                BufferMappingAccessBit::InvalidateRange | BufferMappingAccessBit::InvalidateBuffer;
-            if (!(accessBits & invalidateFlags)) {
-                MG_State::pGLContext->RecordError(
-                    ErrorCode::InvalidOperation,
-                    MakeUnique<GenericErrorInfo>("MG_Impl/GLImpl", "MapNamedBufferRange_State",
-                                                 "Cannot map a buffer object that is already mapped."));
-                return nullptr;
-            }
+            MG_State::pGLContext->RecordError(
+                ErrorCode::InvalidOperation,
+                MakeUnique<GenericErrorInfo>("MG_Impl/GLImpl", "MapNamedBufferRange_State",
+                                             "Cannot map a buffer object that is already mapped."));
+            return nullptr;
         }
 
         return bufferObject->AcquireMemoryRange({static_cast<SizeT>(offset), static_cast<SizeT>(offset + length)},
@@ -1366,8 +1357,7 @@ namespace MobileGL::MG_Impl::GLImpl {
                                              "Cannot unmap a buffer object that is not mapped."));
             return GL_FALSE;
         }
-        bufferObject->ReleaseMemory();
-        return GL_TRUE;
+        return bufferObject->ReleaseMemory() ? GL_TRUE : GL_FALSE;
     }
 
     void FlushMappedNamedBufferRange_State(GLuint buffer, GLintptr offset, GLsizeiptr length) {

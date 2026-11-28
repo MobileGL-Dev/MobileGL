@@ -89,8 +89,9 @@ namespace MobileGL::MG_Backend::DirectGLES {
                           GLenum format);
     void GetIntegeri_v(GLenum target, GLuint index, GLint* data);
     void ShaderStorageBlockBinding(GLuint program, const GLchar* storageBlockName, GLuint storageBlockBinding);
-    Bool InitWindowSurface(NativeWindowType window);
-    Bool InitPbufferSurface(EGLint width, EGLint height);
+    Bool InitWindowSurface(NativeWindowType window, EGLSurface* unbound = nullptr);
+    Bool InitPbufferSurface(EGLint width, EGLint height, EGLSurface* unbound = nullptr);
+    void BeginMonolithCommands();
     // The calling thread's session's current native draw surface (the one the last Init*Surface
     // created, or the last BindSessionSurface named).
     EGLSurface CurrentSessionDrawSurface();
@@ -117,9 +118,9 @@ namespace MobileGL::MG_Backend::DirectGLES {
     // A new pbuffer of the calling thread's session, created with the active context's config and
     // bound to nothing (EGL: creating a surface changes no binding).
     EGLSurface CreateSessionPbuffer(EGLint width, EGLint height);
-    // Every context of the session that drew to `previous` draws to `replacement` instead, and
-    // `previous` is destroyed (a pbuffer-backed window's resize).
-    void ReplaceSessionSurface(EGLSurface previous, EGLSurface replacement);
+    // Replace an owned surface after rebinding it on the calling thread, if current there.
+    // On failure both surfaces remain registered and the current binding is unchanged.
+    Bool ReplaceSessionSurface(EGLSurface previous, EGLSurface replacement);
     // The server window going away (screen off): every context of the session that drew to the
     // window surface `windowSurface` draws to a new 1x1 placeholder pbuffer instead, and the window
     // surface is destroyed - no longer current anywhere once this returns. The contexts and their
@@ -312,6 +313,8 @@ namespace MobileGL::MG_Backend::DirectGLES {
     // contexts are untouched; the display is terminated only when the last context in the process
     // has gone.
     void DestroyNativeContextFor(Uint64 contextToken);
+    Bool BindMonolithNativeContext(Uint64 token, Uint64 shareGroup, EGLSurface surface);
+    Uint64 SetMonolithObjectShareGroup(Uint64 shareGroup);
 
     // ---- objects that belong to ONE native context ----
     //

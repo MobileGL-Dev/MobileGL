@@ -945,6 +945,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             // Presents made on this native surface since it was created: a pbuffer's content is
             // the last presented frame once there has been one (its buffer age is then 1).
             Uint64 Presents = 0;
+            EGLConfig Config = nullptr;
         };
         Vector<SurfaceEntry> Surfaces;
         // The surface the session currently draws to / reads from - what a bind to another context
@@ -980,6 +981,8 @@ namespace MobileGL::MG_Backend::DirectGLES {
         Bool forcedValid = false;
         Uint64 forcedSession = 0;
         Uint64 forcedToken = 0;
+        Uint64 monolithToken = 0;
+        Uint64 monolithShareGroup = 0;
         NativeContextTuple* activeTuple = nullptr;
         Uint64 activeEpoch = 0;
         Uint64 activeSession = 0;
@@ -1002,7 +1005,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             return;
         }
         outSession = 0;
-        outToken = 0;
+        outToken = t_native.monolithToken;
         const NativeContextKeyResolver resolver = g_nativeContextKeyResolver.load(std::memory_order_acquire);
         if (resolver != nullptr) (void)resolver(&outSession, &outToken);
     }

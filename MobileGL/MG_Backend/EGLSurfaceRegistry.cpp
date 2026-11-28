@@ -28,17 +28,8 @@ namespace MobileGL::MG_Backend {
             return false;
         }
 
-        // A DISPLAY IS A CONNECTION, NOT A RESOURCE THIS BACKEND OWNS, and refusing the second one
-        // refused a caller for a reason that is not there: the surface and context tables are keyed
-        // by the display each was created on, every operation carries its own display handle, and
-        // this field has no reader anywhere - it was the whole of the rule.
-        //
-        // What the rule cost was a compositor.  One asks for the display it will draw into AFTER
-        // probing another, so the second eglInitialize is the one that matters, and a refusal there
-        // is reported one layer up as "no usable DRM render device" - the probe having succeeded
-        // and the real display having failed, with nothing in between that says which was refused.
         m_display = dpy;
-        m_displayInitialized = true;
+        m_initializedDisplays.insert(dpy);
         if (major) {
             *major = 1;
         }
@@ -79,7 +70,7 @@ namespace MobileGL::MG_Backend {
 
     Bool EGLSurfaceRegistry::RegisterWindowSurface(EGLSurface surface, const WindowHandle& handle) {
         const std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        if (!m_displayInitialized) {
+        if (!DisplayInitialized(RegistrationDisplay())) {
             MGLOG_E("RegisterEGLWindowSurface failed: EGL display is not initialized");
             return false;
         }
@@ -95,6 +86,7 @@ namespace MobileGL::MG_Backend {
         auto& state = m_surfaces[surface];
         state = SurfaceState{
             .Kind = SurfaceKind::Window,
+            .Display = RegistrationDisplay(),
             .Window = handle,
             .Width = static_cast<EGLint>(std::max<Uint32>(handle.Width, 1)),
             .Height = static_cast<EGLint>(std::max<Uint32>(handle.Height, 1)),
@@ -104,7 +96,7 @@ namespace MobileGL::MG_Backend {
 
     Bool EGLSurfaceRegistry::RegisterPbufferSurface(EGLSurface surface, EGLint width, EGLint height) {
         const std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        if (!m_displayInitialized) {
+        if (!DisplayInitialized(RegistrationDisplay())) {
             MGLOG_E("RegisterEGLPbufferSurface failed: EGL display is not initialized");
             return false;
         }
@@ -119,6 +111,7 @@ namespace MobileGL::MG_Backend {
 
         m_surfaces[surface] = SurfaceState{
             .Kind = SurfaceKind::Pbuffer,
+            .Display = RegistrationDisplay(),
             .Width = width,
             .Height = height,
         };
@@ -181,10 +174,15 @@ namespace MobileGL::MG_Backend {
             return true;
         }
 
-        if (!m_displayInitialized || m_display != dpy) {
+        if (!DisplayInitialized(dpy)) {
             MGLOG_E("MakeEGLCurrent failed: EGL display mismatch or not initialized");
             return false;
         }
+        const auto* drawState = Registered(draw);
+        const auto* readState = Registered(read);
+        if ((drawState && (drawState->Display != dpy || drawState->DestroyPending)) ||
+            (readState && (readState->Display != dpy || readState->DestroyPending)))
+            return false;
         if (!m_hasActiveSurface) {
             if (draw != read || !Activate(draw)) {
                 MGLOG_E("MakeEGLCurrent failed: EGL surface is not initialized");
@@ -246,7 +244,7 @@ namespace MobileGL::MG_Backend {
 
     Bool EGLSurfaceRegistry::Swap(EGLDisplay dpy, EGLSurface draw) {
         const std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        if (!m_displayInitialized || m_display != dpy) {
+        if (!DisplayInitialized(dpy)) {
             MGLOG_E("SwapEGLBuffers failed: EGL display mismatch or not initialized");
             return false;
         }
@@ -279,6 +277,15 @@ namespace MobileGL::MG_Backend {
 
         present();
         return true;
+    }
+
+    Bool EGLSurfaceRegistry::IsCurrentOnOtherThread(EGLSurface surface) const {
+        const auto lock = Lock();
+        const auto thread = CurrentThreadKey();
+        for (const auto& [owner, current] : m_currentThreads) {
+            if (owner != thread && (current.DrawSurface == surface || current.ReadSurface == surface)) return true;
+        }
+        return false;
     }
 
     Bool EGLSurfaceRegistry::IsCurrentOnAnyThread(EGLSurface surface) const {
@@ -345,7 +352,8 @@ namespace MobileGL::MG_Backend {
         ResetRuntimeState();
         m_surfaces.clear();
         m_display = EGL_NO_DISPLAY;
-        m_displayInitialized = false;
+        m_initializedDisplays.clear();
+        m_registrationDisplay = EGL_NO_DISPLAY;
     }
 
     void EGLSurfaceRegistry::SetWindowHandle(const WindowHandle& handle) {
@@ -393,7 +401,44 @@ namespace MobileGL::MG_Backend {
 
     Bool EGLSurfaceRegistry::DisplayInitialized() const {
         const std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        return m_displayInitialized;
+        return !m_initializedDisplays.empty();
+    }
+
+    Bool EGLSurfaceRegistry::DisplayInitialized(EGLDisplay display) const {
+        const std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        return m_initializedDisplays.contains(display);
+    }
+
+    EGLDisplay EGLSurfaceRegistry::SetRegistrationDisplay(EGLDisplay display) {
+        const std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        return std::exchange(m_registrationDisplay, display);
+    }
+
+    EGLDisplay EGLSurfaceRegistry::RegistrationDisplay() const {
+        const std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        return m_registrationDisplay == EGL_NO_DISPLAY ? m_display : m_registrationDisplay;
+    }
+
+    Vector<EGLDisplay> EGLSurfaceRegistry::InitializedDisplays() const {
+        const std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        return {m_initializedDisplays.begin(), m_initializedDisplays.end()};
+    }
+
+    Vector<EGLSurface> EGLSurfaceRegistry::SurfacesOnDisplay(EGLDisplay display) const {
+        const std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        Vector<EGLSurface> result;
+        for (const auto& [surface, state] : m_surfaces) {
+            if (state.Display == display) result.push_back(surface);
+        }
+        return result;
+    }
+
+    void EGLSurfaceRegistry::ReleaseDisplay(EGLDisplay display) {
+        const std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        m_initializedDisplays.erase(display);
+        if (m_display == display) {
+            m_display = m_initializedDisplays.empty() ? EGL_NO_DISPLAY : *m_initializedDisplays.begin();
+        }
     }
 
     EGLDisplay EGLSurfaceRegistry::Display() const {

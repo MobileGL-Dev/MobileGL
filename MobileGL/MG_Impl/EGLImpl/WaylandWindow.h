@@ -97,10 +97,9 @@ namespace MobileGL::MG_Impl::EGLImpl::Wayland {
         };
         PresentResult Present(const MG_Util::Damage::Region& damage, Int swapInterval, Bool (*sessionLost)());
 
-        // wl_egl_window_resize's effect, taken: true (with the new size) when the application gave
-        // its wl_egl_window a size this presentation is not at yet. The presentation adopts it -
-        // its next buffer is that size - and the caller resizes the drawable behind it.
-        Bool TakeResize(EGLint* width, EGLint* height);
+        // Keep a resize pending until the backing drawable has been resized.
+        Bool GetPendingResize(EGLint* width, EGLint* height) const;
+        void CommitResize(EGLint width, EGLint height);
 
         // A swap that presents nothing (its context was lost) still commits the application's
         // wl_surface, with no new buffer: the frame callback a toolkit asked for just before the

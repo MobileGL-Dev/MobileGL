@@ -2281,13 +2281,12 @@ namespace MobileGL::MG_Remote::Wire {
             MGPipeApplyResourceFlushRange(*static_cast<const MGPFlushRange*>(payload), nullptr);
             return true;
 
-        case MGPWireOp::ResourceReadback:
-            // The BYTES go back in SEG_EVENT through OnBufferWriteback (contract table 1 row
-            // 22) - the destination is the client's shadow and the size is the resource's, not
-            // a fixed slot's - so the reply slot carries COMPLETION only.
-            MGPipeApplyResourceReadback(*static_cast<const MGPReadback*>(payload));
-            PostReply(op, seq, ReplySink::kStatusOk, nullptr, 0);
+        case MGPWireOp::ResourceReadback: {
+            // The reply carries the outcome. Any bytes travel through OnBufferWriteback.
+            const Bool accepted = MGPipeApplyResourceReadback(*static_cast<const MGPReadback*>(payload));
+            PostReply(op, seq, accepted ? ReplySink::kStatusOk : ReplySink::kStatusDeclined, nullptr, 0);
             return true;
+        }
 
         // P5b (CONTRACT-P5B.md): the two transfer verbs with no applier reach the sink like the
         // class-B five. resource_copy_region = glCopyImageSubData (i1), generate_mipmap =

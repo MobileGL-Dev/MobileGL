@@ -211,13 +211,10 @@ namespace MobileGL::MG_Pipe {
     inline void MGPipeRouteResourceFlushRange(const MGPFlushRange& record, const void* bytes) {
         gMGPipeRouteEscapes.ResourceFlushRange(&record, bytes);
     }
-    inline void MGPipeRouteResourceReadback(const MGPReadback& record) {
+    inline Bool MGPipeRouteResourceReadback(const MGPReadback& record) {
         MGPReplySlot reply = MGPipeMintReplySlot();
         MGP_ResourceReadback(&record, &reply);
-        // The answer is COMPLETION, not a value: the bytes come back through SEG_EVENT's
-        // OnBufferWriteback (table 1 row 22). It is still TAKEN, because an untaken mailbox
-        // entry is what the next row's ReplyOverrun Fatal is looking for.
-        (void)MGPipeTakeReplyBool(reply, "resource_readback");
+        return MGPipeTakeReplyBool(reply, "resource_readback");
     }
 
     // ---- render state ------------------------------------------------------------------

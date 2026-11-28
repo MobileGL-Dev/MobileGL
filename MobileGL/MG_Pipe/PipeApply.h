@@ -8,6 +8,7 @@
 
 #pragma once
 #include <Includes.h>
+#include <atomic>
 
 #include "MGPipeRenderStateSpans.h"
 #include "MGPipeTypes.h"
@@ -69,7 +70,8 @@ namespace MobileGL::MG_Pipe {
         // the duration of the call only.
         void (*SubDataResident)(MGPipeHandle res, const MGPSubData& record, const void* bytes);
         void (*FlushRange)(MGPipeHandle res, const MGPFlushRange& record, const void* bytes);
-        void (*Readback)(MGPipeHandle res, const MGPReadback& record);
+        // True once the requested bytes are visible to the host.
+        Bool (*Readback)(MGPipeHandle res, const MGPReadback& record);
         void (*Destroy)(MGPipeHandle res);
         void* (*MapPersistent)(MGPipeHandle res, Uint64 size, const void* seedBytes);
         void (*UnmapPersistent)(MGPipeHandle res);
@@ -116,6 +118,13 @@ namespace MobileGL::MG_Pipe {
     // context teardown and what every build that has not migrated the family sits at.
     void MGPipeSetResourceOps(const MGPipeResourceOps* ops);
     const MGPipeResourceOps* MGPipeGetResourceOps();
+
+    // Local frontend map lifetimes. Revoke before the owner releases the mapped storage.
+    SharedPtr<const std::atomic<Bool>> MGPipeWatchResidentBuffer(MGPipeHandle handle);
+    void MGPipeNoteResidentMapBase(MGPipeHandle handle, const void* base);
+    Bool MGPipeSeedResidentBuffer(const std::atomic<Bool>& lifetime, void* base, const void* seed, SizeT size);
+    void MGPipeRevokeResidentBuffer(MGPipeHandle handle, const void* mappedBase = nullptr);
+    void MGPipeRevokeAllResidentBuffers();
 
     // ---------------------------------------------------------------------------------
     // P3a: the applier's own records (D-G4)
@@ -1168,10 +1177,9 @@ namespace MobileGL::MG_Pipe {
     // resource_flush_range: record.AccessFlags are the application's REAL mapping flags, not
     // a normalized subset - the backend reads them per call to choose its upload shape.
     void MGPipeApplyResourceFlushRange(const MGPFlushRange& record, const void* bytes);
-    // resource_readback: whole-buffer by contract. The answer travels back through the
-    // reverse channel, and the writeback happens BEFORE the mutation epoch bumps, never
-    // after - the ordering is a correctness rule, not a preference.
-    void MGPipeApplyResourceReadback(const MGPReadback& record);
+    // Resource readback returns the backend verdict. Any reverse writeback precedes the
+    // mutation epoch bump and the successful reply.
+    Bool MGPipeApplyResourceReadback(const MGPReadback& record);
     // resource_destroy: clears Live and drops the record, then the backend frees its twin.
     // The CLIENT frees the slot afterwards, in that order, because the allocator forgets the
     // lifetime id on free and a notice resolved twice finds nothing the second time.

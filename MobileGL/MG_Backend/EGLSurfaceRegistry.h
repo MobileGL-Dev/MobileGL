@@ -48,6 +48,7 @@ namespace MobileGL::MG_Backend {
 
         struct SurfaceState {
             SurfaceKind Kind = SurfaceKind::None;
+            EGLDisplay Display = EGL_NO_DISPLAY;
             Bool DestroyPending = false;
             // Activated at least once: a re-activation (a multi-window client switching back)
             // is a re-bind and does not re-run the backend's capability probe.
@@ -92,6 +93,11 @@ namespace MobileGL::MG_Backend {
         Bool MakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx);
         Bool Swap(EGLDisplay dpy, EGLSurface draw);
         void ReleaseSurface(EGLSurface surface);
+        void ReleaseDisplay(EGLDisplay display);
+        EGLDisplay SetRegistrationDisplay(EGLDisplay display);
+        EGLDisplay RegistrationDisplay() const;
+        Vector<EGLDisplay> InitializedDisplays() const;
+        Vector<EGLSurface> SurfacesOnDisplay(EGLDisplay display) const;
         // Every surface, the display and every thread's current state; no hook runs.
         void ReleaseAll();
         void SetWindowHandle(const WindowHandle& handle);
@@ -117,6 +123,7 @@ namespace MobileGL::MG_Backend {
 
         // ---- queries --------------------------------------------------------------------------
         Bool DisplayInitialized() const;
+        Bool DisplayInitialized(EGLDisplay display) const;
         EGLDisplay Display() const;
         Bool HasActiveSurface() const;
         EGLSurface ActiveSurface() const;
@@ -130,6 +137,7 @@ namespace MobileGL::MG_Backend {
         Bool IsRegistered(EGLSurface surface) const;
         Optional<SurfaceState> Find(EGLSurface surface) const;
         Optional<CurrentState> CurrentOn(std::thread::id thread) const;
+        Bool IsCurrentOnOtherThread(EGLSurface surface) const;
         SizeT CurrentThreadCount() const;
 
     private:
@@ -144,7 +152,8 @@ namespace MobileGL::MG_Backend {
         EGLDisplay m_display = EGL_NO_DISPLAY;
         EGLSurface m_activeSurface = EGL_NO_SURFACE;
         EGLSurface m_activatingSurface = EGL_NO_SURFACE;
-        Bool m_displayInitialized = false;
+        std::unordered_set<EGLDisplay> m_initializedDisplays;
+        EGLDisplay m_registrationDisplay = EGL_NO_DISPLAY;
         Bool m_hasActiveSurface = false;
         Bool m_capabilitiesInitialized = false;
         SurfaceKind m_activeSurfaceKind = SurfaceKind::None;

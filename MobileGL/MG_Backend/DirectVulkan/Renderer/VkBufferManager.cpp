@@ -134,7 +134,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
                 },
             .Readback =
                 [](auto res, const auto& record) {
-                    if (auto* m = WireManager("readback")) m->ReadbackWireBuffer(res, record.Offset, record.Size);
+                    auto* m = WireManager("readback");
+                    return m != nullptr && m->ReadbackWireBuffer(res, record.Offset, record.Size);
                 },
             .Destroy =
                 [](auto res) {
@@ -712,33 +713,28 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         return true;
     }
 
-    void VkBufferManager::ReadbackWireBuffer(MG_Pipe::MGPipeHandle res, Uint64 offset, Uint64 size) {
-        // P11 B2: A T0 STORE'S READBACK IS "DONE, NO BYTES". Its pages are the client's
-        // AHardwareBuffer, so what the client needs before it reads them is this server's GPU
-        // having finished every write to them - the resident copies WriteWireBuffer recorded and
-        // any shader write - and nothing crossing SEG_EVENT. The wait is the store's own host-access
-        // wait (a barrier to host, then the sync point's submission); the reply then says "done".
-        // One death for both shapes: the store could not be made readable.
+    Bool VkBufferManager::ReadbackWireBuffer(MG_Pipe::MGPipeHandle res, Uint64 offset, Uint64 size) {
         auto* resource = FindWireBuffer(res);
-        const Bool t0 = resource != nullptr && resource->imported;
-        Vector<Uint8> bytes(t0 ? 0 : static_cast<SizeT>(size));
-        if (t0 ? !WaitForWireBufferHostAccess(*resource) : !ReadWireBuffer(res, offset, size, bytes.data())) {
-            // A lost device: the session is latched and closing; its client reads a lost context.
-            if (LatchedOnDeviceLoss("buffer-readback")) return;
-            MGLOG_F("Magma: Fatal{ResourceUnavailable, \"buffer-readback\"} {slot=%u, gen=%u}", res.Slot, res.Gen);
-            std::abort();
+        if (resource == nullptr || size == 0 || offset > resource->size || size > resource->size - offset ||
+            resource->buffer.GetMappedData() == nullptr) {
+            return false;
         }
-        if (t0) {
-            return;
+        if (resource->imported) {
+            // The frontend reads the shared mapping directly once GPU writes are visible.
+            if (WaitForWireBufferHostAccess(*resource)) return true;
+            LatchedOnDeviceLoss("buffer-readback");
+            return false;
         }
-        if (MG_Pipe::gMGPipeCallbacks.OnBufferWriteback == nullptr) {
-            MGLOG_F("Magma: Fatal{ResourceUnavailable, \"buffer-writeback-callback\"}");
-            std::abort();
+        if (MG_Pipe::gMGPipeCallbacks.OnBufferWriteback == nullptr) return false;
+        Vector<Uint8> bytes(static_cast<SizeT>(size));
+        if (!ReadWireBuffer(res, offset, size, bytes.data())) {
+            LatchedOnDeviceLoss("buffer-readback");
+            return false;
         }
-        // The reverse producer synchronously copies into SEG_EVENT before
-        // this owned vector is released; no mapped Vulkan pointer crosses roles.
+        // The reverse callback copies these bytes before the vector is released.
         MG_Pipe::gMGPipeCallbacks.OnBufferWriteback(
             res, offset, {reinterpret_cast<Uint64>(bytes.data()), size, MG_Pipe::kMGHostSpanSegNone, 0});
+        return true;
     }
 
     void VkBufferManager::MarkWireBufferGpuWritten(MG_Pipe::MGPipeHandle res, Uint64 offset, Uint64 size) {

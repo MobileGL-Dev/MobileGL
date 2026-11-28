@@ -104,7 +104,7 @@ namespace MobileGL {
             // the caller is about to replace that store (a respecification) and passes
             // false - landing them there would copy a whole mapped range into storage
             // being handed back on the next line.
-            void ReleaseMemory(Bool landStagedWrites = true);
+            Bool ReleaseMemory(Bool landStagedWrites = true);
             void FlushMemoryRange(SizeT offset, SizeT length);
 
             // Pushes the persistently-mapped write range to the backend; called by
@@ -213,6 +213,7 @@ namespace MobileGL {
             // coherent persistent map): reads/writes hit GPU memory and no per-write
             // backend transfer op is dispatched.
             Bool IsBackendPersistentMapped() const;
+            Bool HasLostMapping() const;
             Flags<BufferMappingAccessBit> GetMappingAccess() const;
             GLbitfield GetStorageFlags() const;
             Uint GetExternalIndex() const;
@@ -236,6 +237,10 @@ namespace MobileGL {
             Bool HasDefinedContent() const;
 
         private:
+            // Switch a revoked borrowed mapping to newly allocated, undefined shadow storage.
+            void CheckResidentStorage() const;
+            Bool TryAdoptResidentStorage(Bool trackedMap = false);
+
             // Sizes the store for a (re)definition, renewing an adopted GPU-resident
             // mapping across it. See the definition for why the renewal is not optional.
             void RedefineStorage(SizeT size);
@@ -267,18 +272,19 @@ namespace MobileGL {
             BufferUsage m_usage = BufferUsage::StaticDraw;
             // Owns the buffer's bytes (CPU shadow or backend persistent GPU map) and
             // the backend GPU resource. All data access goes through it.
-            PipeResource m_resource;
+            mutable PipeResource m_resource;
+            mutable Bool m_mappingLost = false;
             Bool m_isMapped;
             Flags<BufferMappingAccessBit> m_mappingAccess;
             Bool m_isImmutableStorage = false;
             GLbitfield m_storageFlags = 0;
             Uint64 m_changeSerial = 0;
             // See HasDefinedContent().
-            Bool m_hasDefinedContent = true;
+            mutable Bool m_hasDefinedContent = true;
             // Set by MarkGpuWritten, cleared by SyncGpuWrites once the shadow is refreshed -
             // and, in a split build, cleared by WritebackFromBackend instead, because there
             // the answer arrives later than the request. See SyncGpuWrites' definition.
-            Bool m_gpuWritePending = false;
+            mutable Bool m_gpuWritePending = false;
             // The command seq the latest GPU-write mark was taken after. A monotonic record
             // seq, never a count of writebacks: only a writeback produced by a LATER record
             // can retire the mark (WritebackFromBackend).

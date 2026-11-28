@@ -19,7 +19,12 @@
 
 #include <gtest/gtest.h>
 
+#include <Config.h>
 #include <MG_Backend/BackendObject.h>
+#include <MG_Backend/DirectGLES/BackendObject_DirectGLES.h>
+#include <MG_Backend/DirectGLES/DirectGLES.h>
+#include <MG_Impl/EGLImpl/EGLImpl.h>
+#include <MG_State/EGLState/Core.h>
 
 #include <atomic>
 #include <chrono>
@@ -257,6 +262,9 @@ namespace {
             s_live.compare_exchange_strong(self, nullptr);
         }
 
+        void ReleaseEGLContext(Uint64 token) override { ReleasedContextToken = token; }
+
+        Uint64 ReleasedContextToken = 0;
         Uint64 HookCount() const { return m_hookCalls.load(); }
         Uint64 PresentCount() const { return m_presents.load(); }
         Uint64 SwapIntervalCount() const { return m_swapIntervals.load(); }
@@ -803,26 +811,27 @@ TEST_F(BackendObjectEglDisplay, NullVersionPointersAreTolerated) {
     EXPECT_EQ(major, 1);
 }
 
-// A second display replaces the first and nothing else; the first is then refused.
-TEST_F(BackendObjectEglDisplay, ASecondDisplayReplacesTheFirst) {
+TEST_F(BackendObjectEglDisplay, InitializedDisplaysKeepTheirSurfacesAndBindings) {
     ASSERT_TRUE(Init());
     ASSERT_TRUE(BoundWindow(kS1, kWin1));
-    b->ClearCalls();
-    EXPECT_TRUE(b->InitializeEGLDisplay(kDpy2, nullptr, nullptr));
-    EXPECT_TRUE(b->DisplayInitialized());
-    EXPECT_EQ(b->DisplayNow(), kDpy2);
-    EXPECT_EQ(b->ActiveSurface(), kS1);
-    EXPECT_TRUE(b->CapsProbed());
-    EXPECT_TRUE(RecordIs(b->Record(kS1), WindowRecord(kWin1, 640, 480, true)));
+    ASSERT_TRUE(b->InitializeEGLDisplay(kDpy2, nullptr, nullptr));
+    ASSERT_TRUE(b->CreateEGLWindowSurfaceOnDisplay(kDpy2, kS2, kWin2));
+    EXPECT_TRUE(Bind(kS1));
+    EXPECT_TRUE(Swap(kS1));
+    EXPECT_FALSE(b->MakeEGLCurrent(kDpy2, kS1, kS1, kCtx));
+    EXPECT_FALSE(Bind(kS2));
     EXPECT_TRUE(BoundTo(b->CurrentHere(), kDpy, kS1, kCtx));
-    EXPECT_FALSE(b->MakeEGLCurrent(kDpy, kS1, kS1, kCtx));
-    EXPECT_FALSE(b->SwapEGLBuffers(kDpy, kS1));
-    EXPECT_TRUE(Trace().empty());
-    // The new display works with the surfaces registered under the old one.
-    EXPECT_TRUE(b->MakeEGLCurrent(kDpy2, kS1, kS1, kCtx));
-    EXPECT_TRUE(BoundTo(b->CurrentHere(), kDpy2, kS1, kCtx));
-    EXPECT_TRUE(b->SwapEGLBuffers(kDpy2, kS1));
-    EXPECT_EQ(Trace(), (Vector<String>{"Present"}));
+
+    Worker second;
+    ASSERT_TRUE(second.Run([&] { return b->MakeEGLCurrent(kDpy2, kS2, kS2, kCtx2); }));
+    b->ReleaseEGLDisplay(kDpy2);
+    EXPECT_TRUE(Swap(kS1));
+    EXPECT_TRUE(BoundTo(b->CurrentHere(), kDpy, kS1, kCtx));
+    ASSERT_TRUE(b->Record(kS2));
+    EXPECT_TRUE(b->Record(kS2)->DestroyPending);
+    EXPECT_TRUE(ReleaseOn(second));
+    EXPECT_FALSE(b->Record(kS2));
+    EXPECT_FALSE(b->MakeEGLCurrent(kDpy2, kS2, kS2, kCtx2));
 }
 
 TEST_F(BackendObjectEglDisplay, ReinitializingTheSameDisplayChangesNothing) {
@@ -1657,36 +1666,31 @@ TEST_F(BackendObjectEglMakeCurrent, ARefusedBindKeepsThePreviousBinding) {
     EXPECT_TRUE(BoundTo(b->CurrentHere(), kDpy, kS1, kCtx));
 }
 
-// A quirk, pinned as it is: rebinding a pending surface current only on this thread
-// succeeds, but the bind's own release destroys it: no active surface, an entry naming a dropped
-// surface, and the next swap of it fails.
-TEST_F(BackendObjectEglMakeCurrent, RebindingAPendingSurfaceDestroysItButSucceeds) {
+TEST_F(BackendObjectEglMakeCurrent, RefusesRebindingAPendingSurfaceUntilRelease) {
     ASSERT_TRUE(Init());
     ASSERT_TRUE(BoundWindow(kS1, kWin1));
     b->ReleaseEGLSurface(kS1);
     b->ClearCalls();
-    EXPECT_TRUE(Bind(kS1));
-    EXPECT_EQ(Trace(), (Vector<String>{"Released(s1)", "Forgotten(s1)"}));
-    EXPECT_FALSE(b->HasActiveSurface());
-    EXPECT_FALSE(b->Record(kS1).has_value());
+    EXPECT_FALSE(Bind(kS1));
+    EXPECT_TRUE(Trace().empty());
+    EXPECT_TRUE(b->HasActiveSurface());
     EXPECT_TRUE(BoundTo(b->CurrentHere(), kDpy, kS1, kCtx));
-    b->ClearCalls();
-    EXPECT_FALSE(Swap(kS1));
-    EXPECT_TRUE(TraceWithTableReads().empty());
-    EXPECT_EQ(b->PresentCount(), 0u);
+    ASSERT_TRUE(b->Record(kS1));
+    EXPECT_TRUE(b->Record(kS1)->DestroyPending);
+    EXPECT_TRUE(Release());
+    EXPECT_EQ(Trace(), (Vector<String>{"Released(s1)", "Forgotten(s1)"}));
+    EXPECT_FALSE(b->Record(kS1));
 }
 
-// A quirk: the same when the pending surface is not active - it is activated first.
-TEST_F(BackendObjectEglMakeCurrent, RebindingAPendingInactiveSurfaceActivatesThenDestroysIt) {
+TEST_F(BackendObjectEglMakeCurrent, RejectsAPendingInactiveSurfaceBeforeActivation) {
     ASSERT_TRUE(Init());
     ASSERT_TRUE(BoundWindow(kS1, kWin1));
     ASSERT_TRUE(b->CreateEGLWindowSurface(kS2, kWin2));
     b->ReleaseEGLSurface(kS1);
     b->ClearCalls();
-    EXPECT_TRUE(Bind(kS1));
-    EXPECT_EQ(Trace(), (Vector<String>{"InitWindow(s1)", "InitCaps", "Released(s1)", "Forgotten(s1)"}));
-    EXPECT_FALSE(b->HasActiveSurface());
-    EXPECT_TRUE(ActiveInvariantHolds(*b));
+    EXPECT_FALSE(Bind(kS1));
+    EXPECT_TRUE(Trace().empty());
+    EXPECT_EQ(b->ActiveSurface(), kS2);
     EXPECT_TRUE(BoundTo(b->CurrentHere(), kDpy, kS1, kCtx));
 }
 
@@ -1788,21 +1792,21 @@ TEST_F(BackendObjectEglSwap, ASwapNeedsTheInitializedDisplay) {
     b->ClearCalls();
     EXPECT_FALSE(b->SwapEGLBuffers(kDpy2, kS1));
     ASSERT_TRUE(b->InitializeEGLDisplay(kDpy2, nullptr, nullptr));
-    EXPECT_FALSE(b->SwapEGLBuffers(kDpy, kS1));  // not the display any more
-    EXPECT_FALSE(b->SwapEGLBuffers(kDpy2, kS1)); // the binding names kDpy
+    EXPECT_FALSE(b->SwapEGLBuffers(kDpy2, kS1));
     EXPECT_TRUE(TraceWithTableReads().empty());
-    EXPECT_EQ(b->PresentCount(), 0u);
+    EXPECT_TRUE(b->SwapEGLBuffers(kDpy, kS1));
+    EXPECT_EQ(b->PresentCount(), 1u);
 }
 
 // The display is checked before the re-activation: a swap of this thread's surface on
-// a display that was replaced runs no hook, although that surface is not the active one.
+// the wrong display runs no hook, even when the requested surface is inactive.
 TEST_F(BackendObjectEglSwap, ADisplayMismatchIsRefusedBeforeTheReactivation) {
     ASSERT_TRUE(Init());
     ASSERT_TRUE(BoundWindow(kS1, kWin1));
     ASSERT_TRUE(b->CreateEGLPbufferSurface(kS2, 4, 4));
     ASSERT_TRUE(b->InitializeEGLDisplay(kDpy2, nullptr, nullptr));
     b->ClearCalls();
-    EXPECT_FALSE(Swap(kS1));
+    EXPECT_FALSE(b->SwapEGLBuffers(kDpy2, kS1));
     EXPECT_TRUE(TraceWithTableReads().empty());
     EXPECT_EQ(b->ActiveSurface(), kS2);
     EXPECT_EQ(b->ActivatingSurface(), kS2);
@@ -1970,15 +1974,12 @@ TEST_F(BackendObjectEglRelease, ReleasingACurrentSurfaceOnlyMarksIt) {
     EXPECT_TRUE(b->ResizeEGLWindowSurface(kS1, 5, 6));
     EXPECT_TRUE(b->ActivateEGLSurface(kS2));
     EXPECT_TRUE(b->ActivateEGLSurface(kS1));
-    EXPECT_TRUE(BindOn(other, kS1, kCtx2));
-    EXPECT_EQ(Trace(), (Vector<String>{"Present", "InitPbuffer(s2,4,4)", "InitWindow(s1)", "InitCaps"}));
+    EXPECT_FALSE(BindOn(other, kS1, kCtx2));
+    EXPECT_EQ(Trace(), (Vector<String>{"Present", "InitPbuffer(s2,4,4)", "InitWindow(s1)"}));
     b->ClearCalls();
     EXPECT_TRUE(Release());
-    EXPECT_TRUE(Trace().empty());
-    EXPECT_TRUE(b->IsRegistered(kS1));
-    EXPECT_TRUE(ReleaseOn(other));
     EXPECT_EQ(Trace(), (Vector<String>{"Released(s1)", "Forgotten(s1)"}));
-    EXPECT_TRUE(AllCallsOn(other.Id()));
+    EXPECT_TRUE(AllCallsOn(std::this_thread::get_id()));
     EXPECT_FALSE(b->IsRegistered(kS1));
 }
 
@@ -2565,4 +2566,266 @@ TEST_F(BackendObjectEglLocking, SwapIntervalAndSwapWithDamageTakeNoLock) {
                   },
                   kReachWindow),
               ProbeOutcome::GotThrough);
+}
+namespace {
+    class FrontendEGLThreadLifetime : public ::testing::Test {
+    protected:
+        void SetUp() override {
+            m_oldState = Move(MG_State::pEGLContext);
+            m_oldBackend = Move(MG_Backend::pActiveBackendObject);
+            MG_State::pEGLContext = MakeUnique<MG_State::EGLState::EGLContext>();
+            MG_Backend::pActiveBackendObject = MakeUnique<EglDouble>();
+            Backend = static_cast<EglDouble*>(MG_Backend::pActiveBackendObject.get());
+            Display = MG_State::pEGLContext->GetDisplay(EGL_DEFAULT_DISPLAY);
+            ASSERT_TRUE(MG_State::pEGLContext->InitializeDisplay(Display, nullptr, nullptr));
+            ASSERT_TRUE(Backend->InitializeEGLDisplay(Display, nullptr, nullptr));
+            EGLint configs = 0;
+            ASSERT_TRUE(MG_Impl::EGLImpl::ChooseConfig(Display, nullptr, &Config, 1, &configs));
+            ASSERT_GT(configs, 0);
+            const EGLint dimensions[] = {EGL_WIDTH, 4, EGL_HEIGHT, 4, EGL_NONE};
+            Surface = MG_Impl::EGLImpl::CreatePbufferSurface(Display, Config, dimensions);
+            ASSERT_NE(Surface, EGL_NO_SURFACE);
+        }
+
+        void TearDown() override {
+            MG_Impl::EGLImpl::ReleaseThread();
+            MG_State::pEGLContext = Move(m_oldState);
+            MG_Backend::pActiveBackendObject = Move(m_oldBackend);
+        }
+
+        EglDouble* Backend = nullptr;
+        EGLDisplay Display = EGL_NO_DISPLAY;
+        EGLConfig Config = nullptr;
+        EGLSurface Surface = EGL_NO_SURFACE;
+
+    private:
+        UniquePtr<MG_State::EGLState::EGLContext> m_oldState;
+        UniquePtr<MG_Backend::BackendObject> m_oldBackend;
+    };
+} // namespace
+
+TEST_F(FrontendEGLThreadLifetime, ThreadExitReleasesCurrentContextForAnotherThread) {
+    using namespace MG_Impl::EGLImpl;
+    const EGLContext context = CreateContext(Display, Config, EGL_NO_CONTEXT, nullptr);
+    ASSERT_NE(context, EGL_NO_CONTEXT);
+    std::thread worker([&] { EXPECT_TRUE(MakeCurrent(Display, Surface, Surface, context)); });
+    worker.join();
+
+    EXPECT_TRUE(MakeCurrent(Display, Surface, Surface, context));
+}
+
+TEST_F(FrontendEGLThreadLifetime, ThreadExitReapsPendingContextAndSurface) {
+    using namespace MG_Impl::EGLImpl;
+    const EGLContext context = CreateContext(Display, Config, EGL_NO_CONTEXT, nullptr);
+    ASSERT_NE(context, EGL_NO_CONTEXT);
+    const Uint64 token = MG_State::pEGLContext->GetContextClientToken(context);
+    {
+        Worker worker;
+        ASSERT_TRUE(worker.Run([&] { return MakeCurrent(Display, Surface, Surface, context); }));
+        ASSERT_TRUE(DestroyContext(Display, context));
+        ASSERT_TRUE(DestroySurface(Display, Surface));
+        EXPECT_EQ(Backend->ReleasedContextToken, 0u);
+        EXPECT_TRUE(Backend->Record(Surface));
+    }
+    EXPECT_EQ(Backend->ReleasedContextToken, token);
+    EXPECT_FALSE(Backend->Record(Surface));
+}
+
+namespace {
+    namespace DGLES = MG_Backend::DirectGLES;
+
+    class ResizeBackend : public DGLES::BackendObject_DirectGLES {
+    public:
+        // Use the production surface hooks with the fixture's EGL table and skip driver loading.
+        Bool InitializeFakeDisplay() { return BackendObject::InitializeEGLDisplay(kDpy, nullptr, nullptr); }
+        Bool CreateFakePbuffer(EGLSurface surface) { return BackendObject::CreateEGLPbufferSurface(surface, 4, 4); }
+        Optional<Rec> Record(EGLSurface surface) const { return EGLRegistry().Find(surface); }
+    };
+
+    class NativeEGLContexts : public ::testing::Test {
+    protected:
+        enum class SurfaceOp {
+            Bind,
+            Destroy
+        };
+
+        struct SurfaceCall {
+            SurfaceOp Op;
+            EGLSurface Surface;
+            EGLContext Context = EGL_NO_CONTEXT;
+            Bool operator==(const SurfaceCall&) const = default;
+        };
+
+        void SetUp() override {
+#if MOBILEGL_BUILD_DISAGGREGATED
+            m_previousTransport = std::exchange(MG_Config::Transport, MG_Config::TransportMode::Monolith);
+#endif
+            MG_External::EGLFunctionsTable egl{};
+            egl.eglGetDisplay = [](EGLNativeDisplayType) { return kDpy; };
+            egl.eglInitialize = [](EGLDisplay, EGLint*, EGLint*) -> EGLBoolean { return EGL_TRUE; };
+            egl.eglTerminate = [](EGLDisplay) -> EGLBoolean { return EGL_TRUE; };
+            egl.eglChooseConfig = [](EGLDisplay, const EGLint*, EGLConfig* configs, EGLint size,
+                                     EGLint* count) -> EGLBoolean {
+                if (size > 0) configs[0] = reinterpret_cast<EGLConfig>(1);
+                *count = 1;
+                return EGL_TRUE;
+            };
+            egl.eglCreateContext = [](EGLDisplay, EGLConfig, EGLContext share, const EGLint*) {
+                Shares.push_back(share);
+                return reinterpret_cast<EGLContext>(Shares.size() + 1);
+            };
+            egl.eglDestroyContext = [](EGLDisplay, EGLContext context) -> EGLBoolean {
+                Destroyed.push_back(context);
+                return EGL_TRUE;
+            };
+            egl.eglCreatePbufferSurface = [](EGLDisplay, EGLConfig, const EGLint*) {
+                return reinterpret_cast<EGLSurface>(++NextSurface);
+            };
+            egl.eglMakeCurrent = [](EGLDisplay, EGLSurface draw, EGLSurface read, EGLContext context) -> EGLBoolean {
+                EXPECT_EQ(draw, read);
+                SurfaceCalls.push_back({SurfaceOp::Bind, draw, context});
+                if (std::exchange(FailNextBind, false)) return EGL_FALSE;
+                Current = context;
+                CurrentDraw = draw;
+                return EGL_TRUE;
+            };
+            egl.eglDestroySurface = [](EGLDisplay, EGLSurface surface) -> EGLBoolean {
+                SurfaceCalls.push_back({SurfaceOp::Destroy, surface});
+                return EGL_TRUE;
+            };
+            egl.eglGetCurrentContext = [] { return Current; };
+            DGLES::SetEGLFuncsTable(egl);
+            DGLES::SetGLESFuncsTable({});
+            Shares.clear();
+            Destroyed.clear();
+            SurfaceCalls.clear();
+            FailNextBind = false;
+        }
+
+        void TearDown() override {
+            DGLES::DestroyEGLContext();
+            DGLES::SetEGLFuncsTable({});
+#if MOBILEGL_BUILD_DISAGGREGATED
+            MG_Config::Transport = m_previousTransport;
+#endif
+        }
+
+        static EGLSurface LastCreatedSurface() { return Fake<EGLSurface>(NextSurface); }
+
+        inline static std::uintptr_t NextSurface = 0;
+        inline static Vector<EGLContext> Shares;
+        inline static Vector<EGLContext> Destroyed;
+        inline static Vector<SurfaceCall> SurfaceCalls;
+        inline static Bool FailNextBind = false;
+        inline static thread_local EGLContext Current = EGL_NO_CONTEXT;
+        inline static thread_local EGLSurface CurrentDraw = EGL_NO_SURFACE;
+
+    private:
+#if MOBILEGL_BUILD_DISAGGREGATED
+        MG_Config::TransportMode m_previousTransport = MG_Config::TransportMode::Monolith;
+#endif
+    };
+} // namespace
+
+TEST_F(NativeEGLContexts, TwoThreadsBindDifferentNativeContextsInOneShareGroup) {
+    EGLSurface a = EGL_NO_SURFACE;
+    EGLSurface b = EGL_NO_SURFACE;
+    ASSERT_TRUE(DGLES::InitPbufferSurface(4, 4, &a));
+    ASSERT_TRUE(DGLES::InitPbufferSurface(4, 4, &b));
+    EXPECT_EQ(Current, EGL_NO_CONTEXT);
+
+    ASSERT_TRUE(DGLES::BindMonolithNativeContext(101, 17, a));
+    const EGLContext first = Current;
+    const Uint64 firstSerial = DGLES::CurrentNativeContextSerial();
+    Worker worker;
+    const EGLContext second = worker.Run([&] {
+        EXPECT_TRUE(DGLES::BindMonolithNativeContext(102, 17, b));
+        EXPECT_NE(DGLES::CurrentNativeContextSerial(), firstSerial);
+        EXPECT_EQ(DGLES::CurrentContextDrawSurface(), b);
+        return Current;
+    });
+    ASSERT_NE(first, EGL_NO_CONTEXT);
+    ASSERT_NE(second, EGL_NO_CONTEXT);
+    EXPECT_NE(first, second);
+    EXPECT_EQ(Current, first);
+    EXPECT_EQ(DGLES::CurrentContextDrawSurface(), a);
+    EXPECT_EQ(Shares.back(), first);
+
+    EXPECT_TRUE(DGLES::ReleaseCurrent());
+    DGLES::DestroyNativeContextFor(101);
+    EXPECT_EQ(Destroyed, (Vector<EGLContext>{first}));
+    EXPECT_EQ(DGLES::NativeContextHandleFor(0, 101), EGL_NO_CONTEXT);
+    EXPECT_EQ(DGLES::NativeContextHandleFor(0, 102), second);
+    EXPECT_TRUE(worker.Run([] { return DGLES::ReleaseCurrent(); }));
+}
+
+TEST_F(NativeEGLContexts, ResizeRebindsThePbufferOnItsOwningThread) {
+    ResizeBackend backend;
+    ASSERT_TRUE(backend.InitializeFakeDisplay());
+    ASSERT_TRUE(backend.CreateFakePbuffer(kS1));
+    const EGLSurface original = LastCreatedSurface();
+    ASSERT_TRUE(backend.CreateFakePbuffer(kS2));
+    const EGLSurface other = LastCreatedSurface();
+
+    ASSERT_TRUE(DGLES::BindMonolithNativeContext(101, 17, original));
+    const EGLContext first = Current;
+    Worker worker;
+    const EGLContext second = worker.Run([&] {
+        EXPECT_TRUE(DGLES::BindMonolithNativeContext(102, 17, other));
+        return Current;
+    });
+    ASSERT_NE(second, EGL_NO_CONTEXT);
+    ASSERT_EQ(DGLES::CurrentSessionDrawSurface(), other);
+    SurfaceCalls.clear();
+
+    ASSERT_TRUE(backend.ResizeEGLWindowSurface(kS1, 8, 6));
+    const EGLSurface replacement = LastCreatedSurface();
+    ASSERT_NE(replacement, original);
+    EXPECT_EQ(SurfaceCalls,
+              (Vector<SurfaceCall>{{SurfaceOp::Bind, replacement, first}, {SurfaceOp::Destroy, original}}));
+    EXPECT_EQ(Current, first);
+    EXPECT_EQ(CurrentDraw, replacement);
+    EXPECT_EQ(DGLES::CurrentContextDrawSurface(), replacement);
+    EXPECT_EQ(DGLES::CurrentSessionDrawSurface(), other);
+    EXPECT_TRUE(RecordIs(backend.Record(kS1), PbufferRecord(8, 6, true, false, Win(0, 8, 6, WindowBackend::Unknown))));
+    EXPECT_TRUE(RecordIs(backend.Record(kS2), PbufferRecord(4, 4, true)));
+    EXPECT_TRUE(worker.Run([&] {
+        EXPECT_EQ(Current, second);
+        EXPECT_EQ(CurrentDraw, other);
+        EXPECT_EQ(DGLES::CurrentContextDrawSurface(), other);
+        return DGLES::ReleaseCurrent();
+    }));
+    EXPECT_TRUE(DGLES::ReleaseCurrent());
+}
+
+TEST_F(NativeEGLContexts, FailedResizePreservesThePbufferAndAllowsRetry) {
+    ResizeBackend backend;
+    ASSERT_TRUE(backend.InitializeFakeDisplay());
+    ASSERT_TRUE(backend.CreateFakePbuffer(kS1));
+    const EGLSurface original = LastCreatedSurface();
+    ASSERT_TRUE(DGLES::BindMonolithNativeContext(101, 17, original));
+    const EGLContext context = Current;
+    SurfaceCalls.clear();
+    FailNextBind = true;
+
+    EXPECT_FALSE(backend.ResizeEGLWindowSurface(kS1, 8, 6));
+    const EGLSurface rejected = LastCreatedSurface();
+    ASSERT_NE(rejected, original);
+    EXPECT_EQ(SurfaceCalls,
+              (Vector<SurfaceCall>{{SurfaceOp::Bind, rejected, context}, {SurfaceOp::Destroy, rejected}}));
+    EXPECT_EQ(Current, context);
+    EXPECT_EQ(CurrentDraw, original);
+    EXPECT_EQ(DGLES::CurrentContextDrawSurface(), original);
+    EXPECT_EQ(DGLES::CurrentSessionDrawSurface(), original);
+    EXPECT_TRUE(RecordIs(backend.Record(kS1), PbufferRecord(4, 4, true)));
+    ASSERT_FALSE(DGLES::SelectSessionSurface(rejected));
+
+    SurfaceCalls.clear();
+    ASSERT_TRUE(backend.ResizeEGLWindowSurface(kS1, 8, 6));
+    const EGLSurface replacement = LastCreatedSurface();
+    ASSERT_NE(replacement, rejected);
+    EXPECT_EQ(SurfaceCalls,
+              (Vector<SurfaceCall>{{SurfaceOp::Bind, replacement, context}, {SurfaceOp::Destroy, original}}));
+    EXPECT_EQ(CurrentDraw, replacement);
+    EXPECT_TRUE(DGLES::ReleaseCurrent());
 }

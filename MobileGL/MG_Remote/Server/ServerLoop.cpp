@@ -1675,7 +1675,8 @@ namespace MobileGL::MG_Remote::Server {
                 frame.ok = false;
                 return MOBILEGL_ERR_PROTOCOL_MISMATCH; // PH-1 (3): latched
             }
-            frame.ok = backend->CreateEGLWindowSurface(HandleFromToken<EGLSurface>(frame.surface), window);
+            frame.ok = backend->CreateEGLWindowSurfaceOnDisplay(HandleFromToken<EGLDisplay>(frame.display),
+                                                                HandleFromToken<EGLSurface>(frame.surface), window);
             // N-3: BackendObject_DirectGLES destroys and recreates the native context to create
             // a DIFFERENT surface, so whatever tuple was bound names a dead context.
             if (frame.ok) ForgetCurrentTuple();
@@ -1708,8 +1709,9 @@ namespace MobileGL::MG_Remote::Server {
                         SessionSurfaceModeName(m_surfaceMode));
                 return MOBILEGL_ERR_INVALID_ARGUMENT;
             }
-            frame.ok =
-                backend->CreateEGLPbufferSurface(HandleFromToken<EGLSurface>(frame.surface), frame.width, frame.height);
+            frame.ok = backend->CreateEGLPbufferSurfaceOnDisplay(HandleFromToken<EGLDisplay>(frame.display),
+                                                                 HandleFromToken<EGLSurface>(frame.surface),
+                                                                 frame.width, frame.height);
             // N-3: as for the window surface - a (re)creation may have destroyed the context the
             // held tuple named. The surface's own creation binds natively, so the client's
             // make-current that follows is forwarded and deduped one layer down (ID-54).
@@ -2075,7 +2077,8 @@ namespace MobileGL::MG_Remote::Server {
         const ServerOwnedSurfaceHook surfaceHook = g_serverOwnedSurfaceHook.load(std::memory_order_acquire);
         const EGLSurface ownedSurface = HandleFromToken<EGLSurface>(frame.surface);
         frame.ok = surfaceHook != nullptr ? surfaceHook(backend, ownedSurface, window)
-                                          : backend->CreateEGLWindowSurface(ownedSurface, window);
+                                          : backend->CreateEGLWindowSurfaceOnDisplay(
+                                                HandleFromToken<EGLDisplay>(frame.display), ownedSurface, window);
         if (!frame.ok) {
             MGLOG_E("MG_Remote server: the backend could not create a window surface on the server window %p "
                     "(%ux%u) for ServerOwned seq %llu",
@@ -2317,9 +2320,10 @@ namespace MobileGL::MG_Remote::Server {
         return rc == MOBILEGL_OK && frame.ok;
     }
 
-    Bool ServerCreateEGLWindowSurface(EGLSurface surface, const MG_Backend::WindowHandle& handle) {
+    Bool ServerCreateEGLWindowSurface(EGLSurface surface, const MG_Backend::WindowHandle& handle, EGLDisplay display) {
         SurfaceControlFrame frame;
         frame.kind = SurfaceControlOp::CreateWindowSurface;
+        frame.display = TokenFromHandle(display);
         frame.surface = TokenFromHandle(surface);
         PackWindowHandle(frame, handle);
         const MobileGLResult rc = ServerLoopInstance().RunSurfaceControlFrame(frame);
@@ -2337,9 +2341,10 @@ namespace MobileGL::MG_Remote::Server {
     }
 
     Bool ServerCreateEGLPbufferSurface(EGLSurface surface, EGLint width, EGLint height, SurfaceRefusalCode* refusal,
-                                       Uint32 flags) {
+                                       Uint32 flags, EGLDisplay display) {
         SurfaceControlFrame frame;
         frame.kind = SurfaceControlOp::CreatePbufferSurface;
+        frame.display = TokenFromHandle(display);
         frame.surface = TokenFromHandle(surface);
         frame.width = width;
         frame.height = height;
@@ -2349,12 +2354,14 @@ namespace MobileGL::MG_Remote::Server {
         return rc == MOBILEGL_OK && frame.ok;
     }
 
-    ServerOwnedWindowReply ServerCreateServerOwnedWindowSurface(EGLSurface surface, Uint32 width, Uint32 height) {
+    ServerOwnedWindowReply ServerCreateServerOwnedWindowSurface(EGLSurface surface, Uint32 width, Uint32 height,
+                                                                EGLDisplay display) {
         // P12 (D1/D2): ONE frame, and no SetWindowHandle in front of it - the window is the
         // server's, so there is nothing of the client's to name. The frame-local tag is what the
         // codec turns into WindowKind::ServerOwned with token 0.
         SurfaceControlFrame frame;
         frame.kind = SurfaceControlOp::CreateWindowSurface;
+        frame.display = TokenFromHandle(display);
         frame.surface = TokenFromHandle(surface);
         frame.windowBackend = kServerOwnedWindowBackend;
         frame.nativeToken = 0;

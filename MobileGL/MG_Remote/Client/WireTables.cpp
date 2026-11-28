@@ -266,23 +266,20 @@ namespace MobileGL::MG_Remote::Client {
                         "comparator owns the capability cross-check)");
         }
 
-        // resource_readback. kReplySlot, and the answer is COMPLETION only: the bytes travel
-        // server -> client in SEG_EVENT through OnBufferWriteback, because the destination is
-        // the client's shadow and its size is the resource's, not a slot's (CONTRACT-P5 table 1
-        // row 22). So the reply buffer is deliberately {nullptr, 0} and the wait is what makes
-        // the writeback already drained by the time this returns.
+        // The slot carries the readback verdict. EmitAndWait drains any separately delivered
+        // writeback before it returns.
         void Wire_ResourceReadback(const MG_Pipe::MGPReadback* payload, MG_Pipe::MGPReplySlot* reply) {
             if (RunsAsTheServerRole()) {
                 MG_Pipe::MGPipeMonolithContext().ResourceReadback(payload, reply);
                 return;
             }
             ClientSession& session = RequireSession("ResourceReadback");
-            Int32 status = 0;
+            Int32 status = Wire::ReplySink::kStatusError;
             const Uint64 seq = session.EmitAndWait(MGPWireOp::ResourceReadback, payload, sizeof(*payload), nullptr, 0,
                                                    nullptr, 0, &status);
             // Cancellation has no wire ordinal; retain the caller's nonzero local ticket.
             if (seq != Wire::kInvalidSeq) reply->Id = seq;
-            MG_Pipe::MGPipePostReply(*reply, status, 0);
+            MG_Pipe::MGPipePostReply(*reply, status, status == Wire::ReplySink::kStatusOk ? 1u : 0u);
             ++g_emitted;
         }
 

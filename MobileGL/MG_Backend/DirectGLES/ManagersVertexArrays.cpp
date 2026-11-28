@@ -80,7 +80,8 @@ namespace MobileGL::MG_Backend::DirectGLES {
                                               const char* site) {
             // A coherent store - T0's import, or (P13 W4a) a map monolith's record arm donated -
             // has no copy: its bytes are read through the map once queued writes have landed.
-            const Bool coherent = resource.persistentMapped && resource.persistentPtr != nullptr;
+            const Bool coherent = resource.persistentMapped && resource.persistentPtr != nullptr &&
+                                  resource.contextGeneration == CurrentBufferContextGeneration();
             Bool residentWritesQueued = false;
             if (coherent) {
                 const std::lock_guard<std::mutex> lock(resource.pendingMutex);
@@ -241,6 +242,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             m_clientAttributeBufferIds.fill(0);
             m_convertedAttributeBufferIds.fill(0);
             g_GLESFuncs.glGenVertexArrays(1, &m_backendVAOId);
+            m_nativeContextSerial = CurrentNativeContextSerial();
             if (m_backendVAOId == 0) {
                 MGLOG_E_ONCE("Failed to generate vertex array object.");
                 MGLOG_E_ONCE("ES glGetError(): %s", MG_Util::ConvertGLEnumToString(g_GLESFuncs.glGetError()).c_str());
@@ -253,7 +255,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             if (InProcessTeardown()) {
                 return; // see InProcessTeardown(): the driver may be unloaded already
             }
-            if (m_backendVAOId != 0) {
+            if (m_backendVAOId != 0 && m_nativeContextSerial == CurrentNativeContextSerial()) {
                 NoteVAOIdDeleted(m_backendVAOId);
                 g_GLESFuncs.glDeleteVertexArrays(1, &m_backendVAOId);
                 m_backendVAOId = 0;

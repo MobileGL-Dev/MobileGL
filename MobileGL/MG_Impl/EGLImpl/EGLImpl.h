@@ -68,6 +68,8 @@ namespace MobileGL::MG_Impl::EGLImpl {
     // a split client's does, a monolith's does not. Decides the dma-buf EGL extensions, the
     // Wayland linux-dmabuf presentation and GL_OES_EGL_image.
     Bool SharedImagesAvailable();
+    // Reset reporting is provided by the split client through its session.
+    Bool ResetNotificationAvailable();
     // Whether the server also holds YUV (NV12/P010) images: decides the YUV dma-buf formats and
     // GL_OES_EGL_image_external. One round trip the first time it is asked, cached after.
     Bool SharedImageYuvAvailable();
@@ -114,15 +116,14 @@ namespace MobileGL::MG_Impl::EGLImpl {
     // (a monolith, the server's own apply thread), where no binding crosses. Read under
     // StreamMutex(), like the binding itself.
     Bool StreamBoundShareGroupToken(Uint64* outToken);
+#endif
+
+    // Serialize commands that use the same backend binding shadows.
+    std::recursive_mutex* LockGLCommands(Bool bindStream = true);
 
     class GLStreamScope {
     public:
-        GLStreamScope() {
-            if (!StreamGateActive()) return;
-            m_mutex = &StreamMutex();
-            m_mutex->lock();
-            StreamBindCallingThreadLocked();
-        }
+        GLStreamScope() : m_mutex(LockGLCommands()) {}
         ~GLStreamScope() {
             if (m_mutex != nullptr) m_mutex->unlock();
         }
@@ -130,18 +131,13 @@ namespace MobileGL::MG_Impl::EGLImpl {
         GLStreamScope& operator=(const GLStreamScope&) = delete;
 
     private:
-        std::recursive_mutex* m_mutex = nullptr;
+        std::recursive_mutex* m_mutex;
     };
-    // The lock alone, for every EGL entry point: an EGL call may publish into the ring too (a
-    // surface forwarder's catch-up wait, a present, a context frame), and a second thread's GL
-    // record written into the middle of it is a torn record the server latches the session on.
+
+    // EGL commands serialize without changing the remote stream's current context.
     class StreamLockScope {
     public:
-        StreamLockScope() {
-            if (!StreamGateActive()) return;
-            m_mutex = &StreamMutex();
-            m_mutex->lock();
-        }
+        StreamLockScope() : m_mutex(LockGLCommands(false)) {}
         ~StreamLockScope() {
             if (m_mutex != nullptr) m_mutex->unlock();
         }
@@ -149,10 +145,6 @@ namespace MobileGL::MG_Impl::EGLImpl {
         StreamLockScope& operator=(const StreamLockScope&) = delete;
 
     private:
-        std::recursive_mutex* m_mutex = nullptr;
+        std::recursive_mutex* m_mutex;
     };
-#else
-    class GLStreamScope {};
-    class StreamLockScope {};
-#endif
 } // namespace MobileGL::MG_Impl::EGLImpl

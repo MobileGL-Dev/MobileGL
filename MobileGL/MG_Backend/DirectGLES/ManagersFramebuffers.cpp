@@ -25,7 +25,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 m_backendColorSlots[i] = GL_COLOR_ATTACHMENT0 + i;
             }
             g_GLESFuncs.glGenFramebuffers(1, &m_backendFBOId);
-            m_contextGeneration = g_backendContextGeneration;
+            m_nativeContextSerial = CurrentNativeContextSerial();
             if (m_backendFBOId == 0) {
                 MGLOG_E_ONCE("Failed to generate framebuffer object.");
                 MGLOG_E_ONCE("ES glGetError(): %s", MG_Util::ConvertGLEnumToString(g_GLESFuncs.glGetError()).c_str());
@@ -38,13 +38,14 @@ namespace MobileGL::MG_Backend::DirectGLES {
             if (InProcessTeardown()) {
                 return; // see InProcessTeardown(): the driver may be unloaded already
             }
-            if (m_backendFBOId == 0) {
+            // A different native context can have a framebuffer with the same numeric name.
+            if (m_backendFBOId == 0 || m_nativeContextSerial != CurrentNativeContextSerial()) {
                 return;
             }
             // Scrub the binding shadow whether or not the id can still be deleted: a
             // recycled name must never satisfy the shadow's dedup.
             NoteFramebufferIdDeleted(m_backendFBOId);
-            if (m_contextGeneration == g_backendContextGeneration && g_GLESFuncs.glDeleteFramebuffers) {
+            if (g_GLESFuncs.glDeleteFramebuffers) {
                 g_GLESFuncs.glDeleteFramebuffers(1, &m_backendFBOId);
                 TextureImpl::DeleteDrawTextureFramebuffer(m_backendFBOId);
             }

@@ -60,6 +60,10 @@ namespace MobileGL::MG_Backend::DirectGLES {
         Bool ExportNativeFence(int* fence) override;
         void ReleaseEGLSurface(EGLSurface surface) override;
         void ReleaseEGLResources() override;
+        void RegisterEGLContext(EGLContext context, Uint64 token, Uint64 shareGroup) override;
+        void ReleaseEGLContext(Uint64 token) override;
+        Uint64 SetEGLObjectShareGroup(Uint64 shareGroup) override;
+        void BeginEGLCommands() override;
         // The server window going and coming back: each window surface on it swaps its native EGL
         // window surface for a placeholder pbuffer and back (DirectGLES::Suspend/ResumeSessionWindowSurface).
         Bool SuspendServerWindow(void* window) override;
@@ -88,6 +92,11 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // surface natively; put the previous one back for the context that held it.
         void RestoreSurfaceAfterCreation(EGLSurface previousNativeDraw);
 
+        struct ContextIdentity {
+            Uint64 Token;
+            Uint64 ShareGroup;
+        };
+        UnorderedMap<EGLContext, ContextIdentity> m_contexts;
         Bool m_initialized = false;
         // P14: ONE NATIVE SURFACE PER CLIENT SURFACE, created on its first activation and re-bound
         // on every later one. A multi-window client switches surfaces every frame; making a new

@@ -34,6 +34,7 @@
 #include <MG_Impl/GLImpl/Framebuffer/GL_Framebuffer.h>
 #include <MG_Impl/Pipe/ResourceTracker.h>
 #include <MG_Pipe/MGPipeCallbacks.h>
+#include <MG_Pipe/PipeApply.h>
 #include <MG_Pipe/PipeMutation.h>
 #include <MG_State/EGLState/Core.h>
 #include <MG_State/GLState/Core.h>
@@ -1938,6 +1939,7 @@ namespace MobileGL::MG_Remote::Client {
         // process with no session at all - and by then the rings are gone, so the applier a
         // monolith adapter runs is a defined no-op rather than a use-after-free.
         UninstallClientWireTables();
+        if (m_started) MG_Pipe::MGPipeRevokeAllResidentBuffers();
         if (!m_started) {
             m_controlInbox.reset();
             if (m_socketTransport) m_socketTransport->Shutdown();
@@ -2027,8 +2029,7 @@ namespace MobileGL::MG_Remote::Client {
         // 4. and ONLY NOW may anything an emitter owns be released: a var-tail still
         //    referenced by an unapplied record is a use-after-free the join is what prevents.
         LogMemory("teardown");
-        // P11 B2: the T0 arm's proof for this session, and the client's references to its stores
-        // (the server's imports held their own and are gone with the server's backend).
+        // The server is done with its imports. Release the client's stores.
         ResetT0(true);
         LogWireLedger();
         Transport::LinkMetricsEnd();
@@ -2366,11 +2367,8 @@ namespace MobileGL::MG_Remote::Client {
 
         Transport::LinkMetricsReplyApplied(replyMetricStart);
 
-        // THE REVERSE CHANNEL IS DRAINED HERE, and here is the only place it can be: under the
-        // barrier this is the one instant at which the apply thread is known not to be inside
-        // the applier, and MGPipeClientOnGpuWritten / OnBufferWriteback write frontend objects.
-        // It is what gives AwaitBufferWriteback something to have waited FOR: b1's third state
-        // clears when the writeback lands, and the writeback lands on this ring.
+        // The barrier makes it safe to apply events that update frontend objects. Drain their
+        // writebacks before returning the readback verdict to the caller.
         DrainEventRing(*m_events);
 
         if (!ownsReplySlot) {
@@ -3076,12 +3074,9 @@ namespace MobileGL::MG_Remote::Client {
         return nullptr;
     }
 
-    // T0 IN ONE PROCESS (kCapAdoptInProcess): the OK answer carries the address of the server's own
-    // mapping of the store, which becomes this buffer's persistent map - the memory both sides
-    // already share, as monolith's donation is. The server has drained the GPU's use of the store
-    // before answering and applies nothing of this client's until this call returns, so the
-    // shadow is copied in here, by the side that owns it.
+    // The apply thread drains GPU use before donating its mapping. The client seeds that mapping.
     void* ClientSession::AdoptPersistentInProcess(const MG_Pipe::MGPHandleOnly& handle, Uint64 size, const void* seed) {
+        const auto lifetime = MG_Pipe::MGPipeWatchResidentBuffer(handle.Handle);
         Uint64 base = 0;
         Uint64 returned = 0;
         Int32 status = Wire::ReplySink::kStatusError;
@@ -3102,7 +3097,10 @@ namespace MobileGL::MG_Remote::Client {
                         "in-process T0 store without the store's address");
         }
         void* ptr = reinterpret_cast<void*>(static_cast<std::uintptr_t>(base));
-        if (seed != nullptr) std::memcpy(ptr, seed, static_cast<SizeT>(size));
+        if (!MG_Pipe::MGPipeSeedResidentBuffer(*lifetime, ptr, seed, static_cast<SizeT>(size))) {
+            ++m_t0Declined;
+            return nullptr;
+        }
         ++m_t0Imported;
         m_t0Bytes += size;
         // No AHardwareBuffer to hold: the entry only marks the handle T0 (its release is a no-op).

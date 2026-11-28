@@ -87,7 +87,7 @@ namespace MobileGL::MG_Remote::Client {
         // EGL_KHR_surfaceless_context's hidden pbuffer (EGLImpl's SurfacelessStandIn): an ordinary
         // pbuffer on this side, created on the server with kPbufferFlagSurfacelessStandIn so it
         // takes no surface mode there, and re-created the same way on a fresh session.
-        Bool CreateEGLSurfacelessStandIn(EGLSurface surface, EGLint width, EGLint height);
+        Bool CreateEGLSurfacelessStandIn(EGLDisplay display, EGLSurface surface, EGLint width, EGLint height);
 
     protected:
         Bool InitPbufferSurface(EGLint width, EGLint height) override;

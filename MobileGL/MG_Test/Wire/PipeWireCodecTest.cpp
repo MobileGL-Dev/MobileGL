@@ -14,12 +14,8 @@
 // reason: the R-2 arms report through MGLOG_F + std::abort, so a case that drives one FORKS
 // and reads the Fatal line back out of a log file this process names before anything logs.
 // NEVER EXPECT_DEATH - it re-runs the whole binary and would re-enter the applier's globals.
-//
-// WHAT A "ROUND TRIP" MEANS HERE. The decoder implements no semantics, so a case cannot
-// assert on rendering; what it asserts is that the record crossed intact and that the arm
-// reached the right consumer with the right arguments. For the five class-B verbs that is a
-// recording WireVerbSink; for everything else it is the real applier, whose acceptance return
-// comes back through the recording ReplySink on the record's own seq (R-3/R-5).
+// The fixture checks the arguments received by the applier and verb sink and records
+// the replies sent for each sequence.
 
 #include <gtest/gtest.h>
 #include <MG_Util/Debug/Log.h>
@@ -51,6 +47,7 @@
 #include <MG_Pipe/MGPipe.h>
 #include <MG_Pipe/MGPipeRenderStateSpans.h>
 #include <MG_Pipe/PipeApply.h>
+#include <MG_Pipe/PipeRoute.h>
 #include <MG_Remote/CapsCodec.h>
 #include <MG_Remote/Transport/AdoptTier.h>
 #include <MG_Remote/Transport/Ring.h>
@@ -2183,6 +2180,7 @@ TEST_F(PipeWireCodecTest, TheFourAcceptanceRowsAnswerThroughTheSlotAndNotOnlyThr
     ExpectRepliesAgreeWithTheAcceptanceTally(wire);
 }
 
+#include "PipeWireReadback.inc"
 TEST_F(PipeWireCodecTest, TheAuditFillOverwritesExactlyTheRunsTheRecordResolved) {
     // R-2.5, the only mechanical control on rule C ("no applier entry point retains a pointer
     // past its return"). An instrumentation that cannot be observed to have run is decoration,

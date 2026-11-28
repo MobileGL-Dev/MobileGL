@@ -79,7 +79,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
 #if MOBILEGL_BUILD_DISAGGREGATED
         // P12: raised only while DropEveryTwinForEndedServerSession empties the twin tables, on the
         // apply thread that is the only reader of the twins (Managers.h).
-        Bool g_serverSessionTwinTeardown = false;
+        thread_local Bool g_serverSessionTwinTeardown = false;
 #endif
     } // namespace
 
@@ -231,10 +231,8 @@ namespace MobileGL::MG_Backend::DirectGLES {
             buckets += SamplerImpl::g_backendSamplerObjects.DropBucketsOfSession(key.SessionKey);
             buckets += TextureImpl::g_backendTextureObjects.DropBucketsOfSession(key.SessionKey);
             buckets += RenderbufferImpl::g_backendRenderbufferObjects.DropBucketsOfSession(key.SessionKey);
-            buckets += BufferImpl::g_backendBufferResources.DropBucketsOfSession(key.SessionKey);
-            MGLOG_I("DirectGLES: the ended server session dropped %u twin group(s) across eight kinds "
-                    "(no driver call); the other sessions in this process keep theirs",
-                    buckets);
+            buckets += BufferImpl::DropBuffersForEndedServerSession(&key);
+            MGLOG_I("DirectGLES: retired %u twin groups of the ended server session", buckets);
         } else {
             SamplerViewImpl::g_backendSamplerViews.ResetBuckets();
             FramebufferImpl::g_backendFramebufferObjects.ResetBuckets();
@@ -243,7 +241,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             SamplerImpl::g_backendSamplerObjects.ResetBuckets();
             TextureImpl::g_backendTextureObjects.ResetBuckets();
             RenderbufferImpl::g_backendRenderbufferObjects.ResetBuckets();
-            BufferImpl::g_backendBufferResources.ResetBuckets();
+            BufferImpl::DropBuffersForEndedServerSession(nullptr);
         }
         // P12 review fix (major): AND THE UNIT SHADOWS THAT POINT AT THEM. A texture or sampler twin
         // scrubs itself out of g_boundTexturesCache / g_boundSamplersCache in its destructor - but

@@ -792,7 +792,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 Vector<Uint8> bytes;
             };
             Vector<PendingResidentWrite> pendingResidentWrites;
-            std::mutex pendingMutex;
+            mutable std::mutex pendingMutex;
             // Buffer-mutation epoch (see CurrentBufferMutationEpoch) at which this
             // resource last probed IsBufferDrawClean == true, 0 = never (epochs start
             // at 1). Written only on the draw thread; per-draw resource consumers
@@ -902,12 +902,15 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // substitution, the multi-draw index rebase): the R-11 staged copy, or - for a T0 store,
         // which has none - this server's own coherent map of the client's AHardwareBuffer, read
         // exactly as the monolith arm reads the adopted map through MappedData().
+        Uint CurrentBufferContextGeneration();
+
         inline const Uint8* SplitHostBytes(const GLESBufferResource& resource) {
             if (resource.hostBytes != nullptr) return resource.hostBytes;
             // P13 W4a: any coherent persistent store, not only T0's - monolith's record arm donates
             // its maps in-process (Ops_H_MapPersistent), and such a store keeps no shadow at all.
             // Under split the wire's map_persistent declines, so there this is still T0 alone.
-            return resource.persistentMapped && resource.persistentPtr != nullptr
+            return resource.persistentMapped && resource.persistentPtr != nullptr &&
+                           resource.contextGeneration == CurrentBufferContextGeneration()
                        ? static_cast<const Uint8*>(resource.persistentPtr)
                        : nullptr;
         }
@@ -1050,12 +1053,6 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // record. It is what the narrowed-fp64 memo keys its freshness on now that the
         // frontend change serial is gone from the backend's view.
         Uint64 ResourceSerialForHandle(MG_Pipe::MGPipeHandle res);
-        // The ES context generation a twin's driver id must carry to be current. Its one
-        // consumer is the draw-clean probe's unit test, which has to build a twin that answers
-        // CLEAN to every question except the one under test - a case that cannot go red for
-        // that question otherwise. Push-only, like the rest of this block.
-        Uint CurrentBufferContextGeneration();
-
         // Registered as the frontend's BufferBackendOps at backend init and on
         // every MakeCurrent (the ES context can be destroyed and recreated, e.g.
         // by the trace replayer's probe context).
@@ -1067,6 +1064,9 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // process-wide share group): drops only the ending session's own staged bytes.
         void OnServerSessionEndedWithOthersLive();
         void OnBackendContextDestroyed();
+        void OnShareGroupDestroyed(Uint64 sessionKey, Uint64 shareGroupToken);
+        Uint32 DropBuffersForEndedServerSession(const TwinKey* key);
+        void RevokeResidentBuffersForCurrentSession();
 
         // Deletes GL buffers whose owning frontend objects died (possibly on a
         // thread without a current ES context). Called from draw-time sync.
@@ -1427,6 +1427,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             ResolvedDrawBuffers m_resolvedDrawBuffers;
             PendingAttribValueMask m_pendingAttribValueMask;
             Uint m_backendVAOId = 0;
+            Uint64 m_nativeContextSerial = 0;
             Array<Uint, MG_State::GLState::VertexArrayObject::MAX_VERTEX_ATTRIBS> m_clientAttributeBufferIds;
             // Scratch stores for the buffer-backed GL_DOUBLE narrowing and BGRA swizzle. Deliberately separate
             // from m_clientAttributeBufferIds: that one holds the per-draw upload of a
@@ -2176,7 +2177,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
 
         private:
             Uint m_backendFBOId = 0;
-            Uint m_contextGeneration = 0;
+            Uint64 m_nativeContextSerial = 0;
 
             /* this will save buffers in its original form,
                reversion, absence or not consecutive are all allowed, as long as GL spec allows it

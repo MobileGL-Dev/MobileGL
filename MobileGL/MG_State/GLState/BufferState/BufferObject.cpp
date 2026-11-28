@@ -10,6 +10,7 @@
 
 #include <Config.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <MG_Pipe/PipeMutation.h>
@@ -183,6 +184,29 @@ namespace MobileGL::MG_State::GLState {
         NotifySubData(offset, size);
     }
 
+    void BufferObject::CheckResidentStorage() const {
+        if (!m_resource.IsResidentMapRevoked()) return;
+
+        // Adoption dropped the shadow. Lost GPU bytes cannot seed the new store.
+        // A staging map owns separate storage and can still land its writes on unmap.
+        m_resource.ResizeShadow(m_size);
+        m_resource.ReleasePersistentMap();
+        m_mappingLost = m_isMapped && !m_ownsStagingData;
+        m_gpuWritePending = false;
+        m_hasDefinedContent = false;
+    }
+
+    Bool BufferObject::TryAdoptResidentStorage(Bool trackedMap) {
+        if (m_size == 0 || !MG_Pipe::MGPipeResourceSubsystemEnabled()) return false;
+        SharedPtr<const std::atomic<Bool>> lifetime;
+        void* base = MG_Pipe::MGPipeEmitMapPersistent(*this, lifetime);
+        if (base == nullptr) return false;
+        // Unprotect the shadow before adoption frees its pages.
+        if (trackedMap) MG_Record::PersistentMapTracker::Instance().Forget(*this);
+        m_resource.AdoptPersistentMap(base, std::move(lifetime));
+        return true;
+    }
+
     // A (re)definition of the store is about to write `size` bytes through Bytes().
     // Sizing the shadow is all that takes for a shadow-backed buffer. A buffer whose
     // bytes were adopted into backend GPU memory has to give the adoption back first,
@@ -204,7 +228,7 @@ namespace MobileGL::MG_State::GLState {
     // then does the busy-tracking and the conditional orphan it has always done, and the
     // next binding that wants GPU residency takes a fresh mapping of the new store.
     void BufferObject::RedefineStorage(SizeT size) {
-        if (m_resource.IsGpuResident()) {
+        if (m_resource.IsGpuResident() || m_resource.IsResidentMapRevoked()) {
             m_resource.ReleasePersistentMap();
             // Whatever a shader or a capture wrote is in the store being replaced, so
             // there is nothing left to reconcile - and leaving the flag set would make
@@ -285,12 +309,11 @@ namespace MobileGL::MG_State::GLState {
         if (m_size < kLargeBufferAdoptBytes) return;
         if (m_resource.IsGpuResident()) return;
         if (m_isMapped) return;
-        if (MG_Pipe::MGPipeResourceSubsystemEnabled()) {
-            if (void* base = MG_Pipe::MGPipeEmitMapPersistent(*this)) m_resource.AdoptPersistentMap(base);
-        }
+        TryAdoptResidentStorage();
     }
 
     void BufferObject::UploadData(DataPtr data, SizeT atOffset) {
+        CheckResidentStorage();
         MOBILEGL_ASSERT(atOffset + data.size <= m_size,
                         "UploadData out of bounds: atOffset (%zu) + data.size (%zu) > m_size (%zu)", atOffset,
                         data.size, m_size);
@@ -304,11 +327,13 @@ namespace MobileGL::MG_State::GLState {
         m_usage = usage;
     }
 
-    void BufferObject::ReleaseMemory(Bool landStagedWrites) {
-        if (!m_isMapped) return;
+    Bool BufferObject::ReleaseMemory(Bool landStagedWrites) {
+        if (!m_isMapped) return true;
+        if (landStagedWrites) CheckResidentStorage();
+        const Bool valid = !m_mappingLost;
 
-        if (landStagedWrites && (m_mappingAccess & BufferMappingAccessBit::Write)) { // if we wrote to the buffer
-            if (!(m_mappingAccess & BufferMappingAccessBit::FlushExplicit)) {        // if we didn't flush explicitly
+        if (valid && landStagedWrites && (m_mappingAccess & BufferMappingAccessBit::Write)) {
+            if (!(m_mappingAccess & BufferMappingAccessBit::FlushExplicit)) {
                 const SizeT mappedLength = m_mappedRange.end - m_mappedRange.start;
                 if (m_resource.IsGpuResident()) {
                     // A persistent map of an adopted store wrote straight into coherent
@@ -347,13 +372,16 @@ namespace MobileGL::MG_State::GLState {
         m_mappedRange = {0, 0};
         m_stagingBias = 0;
         m_ownsStagingData = false;
+        m_mappingLost = false;
         // AFTER the reset, so the predicate reads the post-unmap state, and after the landing
         // above, so the last bytes of a write map are already on the wire when the record
         // that says "no live writer" goes out behind them.
         NotePersistentMapStateChanged();
+        return valid;
     }
 
     void BufferObject::FlushMemoryRange(SizeT offset, SizeT length) {
+        if (HasLostMapping()) return;
         MOBILEGL_ASSERT(m_isMapped, "Buffer must be mapped to flush memory range.");
         MOBILEGL_ASSERT((m_mappingAccess & BufferMappingAccessBit::FlushExplicit),
                         "Buffer must be mapped with FlushExplicit access to flush memory range.");
@@ -411,7 +439,7 @@ namespace MobileGL::MG_State::GLState {
             MG_Record::PersistentMapTracker::Instance().PushBlocksFor(*this);
             return;
         }
-        if (!m_isMapped) return;
+        if (!m_isMapped || HasLostMapping()) return;
         // GPU-resident: the app already wrote directly into coherent GPU memory. This is
         // the whole point of the persistent-map path - the per-draw whole-buffer re-upload
         // that used to run here is gone.
@@ -482,8 +510,8 @@ namespace MobileGL::MG_State::GLState {
         // regression one layer down, and the rising-edge record is what breaks the cycle: the
         // server learns a host writer is live BEFORE the first probe, answers dirty while the
         // map lives, and the ensure - and with it the push - runs every draw.
-        const Bool live =
-            m_isMapped && (m_mappingAccess & BufferMappingAccessBit::Write) && !m_resource.IsGpuResident();
+        const Bool live = m_isMapped && (m_mappingAccess & BufferMappingAccessBit::Write) &&
+                          !m_resource.IsGpuResident() && !HasLostMapping();
         if (live == m_publishedLiveHostWrites) return;
         m_publishedLiveHostWrites = live;
         // AN ADOPTION ENDS THE STATE WITHOUT A RECORD. The one falling edge a resident store
@@ -511,31 +539,17 @@ namespace MobileGL::MG_State::GLState {
     }
 
     void BufferObject::WritebackFromBackend(DataPtr data, SizeT atOffset, Uint64 producedAtSeq) {
+        CheckResidentStorage();
         MOBILEGL_ASSERT(atOffset + data.size <= m_size,
                         "WritebackFromBackend out of bounds: atOffset (%zu) + data.size (%zu) > m_size (%zu)", atOffset,
                         data.size, m_size);
         Memcpy(m_resource.Bytes() + atOffset, data.data, data.size);
         ++m_changeSerial;
         MGP_NOTE_AGGREGATE(BufferChange);
-        // THE THIRD STATE'S ONLY EXIT. In a split build SyncGpuWrites does NOT clear the
-        // flag before emitting, because between the emission and the answer the shadow is
-        // stale and the object has no way to say so; the answer landing here is what makes it
-        // current, so the answer is what clears. Gated: in monolith SyncGpuWrites has already
-        // cleared by the time the applier calls back, and a second clear here would also
-        // retire a GPU write announced by something other than a readback - a ReadPixels into
-        // a pack PBO writes back through this same function.
-        //
-        // P13 W4a: monolith's record arm refreshes an aliased store through this function too
-        // (Managers.cpp RefreshAliasedStoreFromGpu), and a whole-store landing there is exactly as
-        // current as one under split.
-        //
-        // ORDERED, NOT MERELY WHOLE. A writeback the client never asked for - the end of a
-        // transform feedback capture - is drained whenever the client next waits, which under
-        // run-ahead can be after a later dispatch has marked this same buffer written again.
-        // Those bytes are the capture's, not the dispatch's, so they may not retire the newer
-        // mark: only a writeback produced by a record after the one the mark was taken for can
-        // (the readback SyncGpuWrites emits always is). 0 is the synchronous answer - monolith
-        // and every no-session case - which has nothing to be ordered against.
+        // A whole-store writeback clears the pending mark when it covers the latest GPU write.
+        // A delayed capture may have produced bytes before a later dispatch marked this buffer
+        // again, so only a newer producedAtSeq can retire the mark. Zero denotes a synchronous
+        // writeback with no sequence to compare.
         if (atOffset == 0 && data.size >= m_size && (producedAtSeq == 0 || producedAtSeq > m_gpuWriteMarkSeq)) {
             m_gpuWritePending = false;
         }
@@ -550,11 +564,13 @@ namespace MobileGL::MG_State::GLState {
     }
 
     void BufferObject::MarkGpuWrittenInChannelOrder() {
+        CheckResidentStorage();
         m_hasDefinedContent = true;
         m_gpuWritePending = true;
     }
 
     void BufferObject::MarkGpuWrittenAfter(Uint64 orderSeq) {
+        CheckResidentStorage();
         m_hasDefinedContent = true;
         m_gpuWritePending = true;
         // Assigned, not maxed: within a session the seq only grows, and a new session (or
@@ -564,90 +580,45 @@ namespace MobileGL::MG_State::GLState {
     }
 
     void BufferObject::SyncGpuWrites() {
+        CheckResidentStorage();
         if (!m_gpuWritePending) return;
+        if (m_size == 0 || !MG_Pipe::MGPipeResourceSubsystemEnabled()) {
+            m_gpuWritePending = false;
+            return;
+        }
+
+        // A resident store shares the GPU mapping, so a successful reply alone makes it
+        // current. An ordinary whole-buffer readback clears the mark when its bytes land.
+        const Bool resident = m_resource.IsGpuResident();
 #if MOBILEGL_BUILD_DISAGGREGATED
-        // THE THIRD STATE (CONTRACT-P5.md section 3, ARCHITECTURE.md §13.1). This function has
-        // only ever been able to say "pending" or "not pending", and clearing first is safe
-        // in monolith because the readback is synchronous INSIDE the applier: the caller sees
-        // the reconciled shadow on return. Under a transport there is a third state - the
-        // readback was emitted and the answer has not arrived - which the flag cannot express,
-        // and clearing optimistically leaves the shadow silently stale for the object's life.
-        //
-        // So: emit, then BLOCK until OnBufferWriteback lands, and let the writeback do the
-        // clearing. ARCHITECTURE.md §13.1 lists "the first CPU read of a GPU-write-pending
-        // buffer" among the UNAVOIDABLE blocking points, because monolith already glFinish()es
-        // here; under R-1's verb barrier the block is nearly free, since the client is already
-        // waiting for appliedSeq to reach the record it just emitted.
-        //
-        // NO NARROWING (MGPipeClientOnGpuWritten's rangeCount == 1 assertion stays): this
-        // phase only gives the client a conservative set, and a zero-range announcement stays
-        // illegal until P8/P9 make it mean "fully narrowed - nothing is dirty".
-        if (MG_Config::Transport != MG_Config::TransportMode::Monolith) {
-            if (m_size != 0 && MG_Pipe::MGPipeResourceSubsystemEnabled() && m_resource.IsGpuResident()) {
-                // P11 B2: A T0 STORE IS READ WHERE IT IS. Under split a store is resident only
-                // when T0 adopted it - its pages ARE the client's AHardwareBuffer - so no bytes
-                // need to come back: the readback's round trip is "done, no bytes". The server
-                // lands every resident write it queued (GPU-ordered), waits for its GPU, answers,
-                // and only then does this read the held mapping (monolith's adopted-store readback,
-                // Managers.cpp's persistentMapped arm, by the same rule). The flag clears here
-                // because no writeback will arrive to clear it (WritebackFromBackend).
-                MG_Pipe::MGPipeEmitResourceReadback(*this);
+        if (MG_Config::Transport != MG_Config::TransportMode::Monolith && !resident) {
+            const SizeT sliceBytes = MG_Remote::Client::BufferWritebackSliceBytes();
+            if (sliceBytes != 0 && m_size > sliceBytes) {
+                // Each slice is written back and drained before the next, keeping each payload
+                // within the event ring budget. The mark covers the whole store.
+                for (SizeT offset = 0; offset < m_size;) {
+                    const SizeT size = std::min(sliceBytes, m_size - offset);
+                    if (!MG_Pipe::MGPipeEmitResourceReadbackRange(*this, offset, size)) {
+                        MG_Pipe::MGPipeFailResourceReadback(GetExternalIndex(), offset, size, false);
+                    }
+                    offset += size;
+                }
                 m_gpuWritePending = false;
                 return;
             }
-            if (m_size != 0 && MG_Pipe::MGPipeResourceSubsystemEnabled()) {
-                const SizeT sliceBytes = MG_Remote::Client::BufferWritebackSliceBytes();
-                if (sliceBytes != 0 && m_size > sliceBytes) {
-                    // The writeback's bytes travel INLINE in a SEG_EVENT record (P5c ev),
-                    // and one record must fit the ring (MaxRecordBytes == capacity/2) - a
-                    // whole-buffer request for a buffer larger than that aborts the server
-                    // on Fatal{EventRingOverflow}. Slice the request instead: every slice
-                    // round-trips its own barrier + drain before the next is emitted, so
-                    // the ring holds at most one slice's bytes at a time, and the in-order
-                    // channel makes the last slice's landing imply every earlier one.
-                    for (SizeT off = 0; off < m_size; off += sliceBytes) {
-                        const SizeT left = m_size - off;
-                        MG_Pipe::MGPipeEmitResourceReadbackRange(*this, off, left < sliceBytes ? left : sliceBytes);
-                    }
-                    // No single writeback covered the whole buffer, so
-                    // WritebackFromBackend's clear (above) never fired - but every slice
-                    // has landed by here, which is exactly what the flag-clearing there
-                    // says. Clearing by hand is what keeps AwaitBufferWriteback's
-                    // third-state Fatal from misfiring on a sliced readback.
-                    m_gpuWritePending = false;
-                } else {
-                    MG_Pipe::MGPipeEmitResourceReadback(*this);
-                }
-                // The wait is the barrier's wait: the reply slot id IS the record's seq, so
-                // "my answer is back" and "appliedSeq reached me" are one condition. With no
-                // session (a build-split lane running monolith, and every unit case) the
-                // emission was synchronous and the writeback has already cleared the flag.
-                MG_Remote::Client::AwaitBufferWriteback(*this);
-            }
-            // A buffer with no readback route - no size, or a backend that registered no
-            // resource ops - can never catch up, and retrying on every subsequent read would
-            // only repeat the same no-op. That is the ONE case the monolith clear covers that
-            // the writeback cannot, so it is spelled out here rather than inherited.
-            if (m_gpuWritePending && !MG_Record::BufferWritebackIsReachable(*this)) {
-                m_gpuWritePending = false;
-            }
-            return;
         }
 #endif
-        // Cleared unconditionally: without a readback op the shadow can never catch up,
-        // and retrying on every subsequent read would only repeat the same no-op.
-        m_gpuWritePending = false;
-        if (m_size != 0 && MG_Pipe::MGPipeResourceSubsystemEnabled()) {
-            // The answer comes back through the reverse channel's OnBufferWriteback, which
-            // resolves this handle to this object and writes the shadow before the server
-            // bumps its mutation epoch. In monolith the whole sequence is synchronous inside
-            // the applier, so the caller sees the reconciled shadow on return exactly as it
-            // does today.
-            MG_Pipe::MGPipeEmitResourceReadback(*this);
+        if (!MG_Pipe::MGPipeEmitResourceReadback(*this)) {
+            MG_Pipe::MGPipeFailResourceReadback(GetExternalIndex(), 0, m_size, false);
+        }
+        if (resident) m_gpuWritePending = false;
+        if (m_gpuWritePending) {
+            MG_Pipe::MGPipeFailResourceReadback(GetExternalIndex(), 0, m_size, true);
         }
     }
 
     void BufferObject::UploadSubData(DataPtr data, SizeT atOffset) {
+        CheckResidentStorage();
         // GL 4.6 core 6.5 forbids only the OVERLAPPING write: a glBufferSubData that stays
         // clear of a non-persistent mapping is legal, and the frontend lets it through.
         MOBILEGL_ASSERT(!m_isMapped || (m_mappingAccess & BufferMappingAccessBit::Persistent) ||
@@ -722,9 +693,10 @@ namespace MobileGL::MG_State::GLState {
         MOBILEGL_ASSERT(atOffset <= m_size && size <= m_size - atOffset,
                         "FillSubData out of bounds: atOffset (%zu) + size (%zu) > m_size (%zu)", atOffset, size,
                         m_size);
-        MOBILEGL_ASSERT(!m_isMapped || (m_mappingAccess & BufferMappingAccessBit::Persistent),
-                        "Cannot fill data while buffer is non-persistently mapped.");
         if (size == 0) return;
+        MOBILEGL_ASSERT(!m_isMapped || (m_mappingAccess & BufferMappingAccessBit::Persistent) ||
+                            atOffset >= m_mappedRange.end || atOffset + size <= m_mappedRange.start,
+                        "Fill range overlaps a non-persistently mapped range.");
 
         // An adopted store takes the same landing as UploadSubData: the in-place write
         // below would tear in-flight readers of the mapping. The pattern is expanded
@@ -765,6 +737,8 @@ namespace MobileGL::MG_State::GLState {
     }
 
     void BufferObject::DownloadSubData(void* dst, SizeT atOffset, SizeT size) const {
+        CheckResidentStorage();
+        if (size == 0) return;
         MOBILEGL_ASSERT(atOffset + size <= m_size,
                         "DownloadSubData out of bounds: atOffset (%zu) + size (%zu) > m_size (%zu)", atOffset, size,
                         m_size);
@@ -783,7 +757,9 @@ namespace MobileGL::MG_State::GLState {
                         "Destination buffer copy out of bounds: dstOffset (%zu) + size (%zu) > m_size (%zu)", dstOffset,
                         size, m_size);
 
+        if (size == 0) return;
         src->SyncGpuWrites();
+        CheckResidentStorage();
         // An adopted DESTINATION takes the same landing as UploadSubData: the in-place
         // write below would tear in-flight readers of the mapping, and pending recorded
         // GPU writes to it must retire before the copy lands or they would execute on
@@ -828,6 +804,7 @@ namespace MobileGL::MG_State::GLState {
     }
 
     Bool BufferObject::EnsureGpuResidentStorage() {
+        CheckResidentStorage();
         if (m_resource.IsGpuResident()) {
             return true;
         }
@@ -841,16 +818,11 @@ namespace MobileGL::MG_State::GLState {
         if (m_isMapped) {
             return false;
         }
-        if (m_size != 0 && MG_Pipe::MGPipeResourceSubsystemEnabled()) {
-            void* pushedBase = MG_Pipe::MGPipeEmitMapPersistent(*this);
-            if (pushedBase == nullptr) return false;
-            m_resource.AdoptPersistentMap(pushedBase);
-            return true;
-        }
-        return false;
+        return TryAdoptResidentStorage();
     }
 
     void* BufferObject::AcquireMemoryRange(Range1D range, Flags<BufferMappingAccessBit> access) {
+        CheckResidentStorage();
         MOBILEGL_ASSERT(range.end <= m_size && range.start <= range.end,
                         "AcquireMemoryRange out of bounds: range (%zu, %zu) exceeds m_size (%zu)", range.start,
                         range.end, m_size);
@@ -891,22 +863,8 @@ namespace MobileGL::MG_State::GLState {
             // shadow when the backend declines (returns null). Only attempted once - the
             // storage is immutable and outlives unmap/remap.
             if (!m_resource.IsGpuResident() && (access & BufferMappingAccessBit::Write) &&
-                !(access & BufferMappingAccessBit::FlushExplicit) && MG_Pipe::MGPipeResourceSubsystemEnabled()) {
-                if (void* pushedBase = MG_Pipe::MGPipeEmitMapPersistent(*this)) {
-                    // P11 B2 made this reachable (a T0 adoption), so the tracker lets go of the
-                    // shadow range WHILE THE SHADOW IS STILL OURS: AdoptPersistentMap frees it, and
-                    // an untrack after that would mprotect pages the buffer no longer owns.
-                    MG_Record::PersistentMapTracker::Instance().Forget(*this);
-                    m_resource.AdoptPersistentMap(pushedBase);
-                    // An adoption takes the buffer OUT of the push set and out of the
-                    // live-host-writes state: the application now writes coherent GPU memory
-                    // and there is nothing to ship. Under R-6 this is unreachable; it is here
-                    // because the comment below used to claim the adoption path withdrew the
-                    // entry and nothing did, which would have left the published bit true
-                    // across an adoption until unmap (latent for P11).
-                    NotePersistentMapStateChanged();
-                }
-                return m_resource.Bytes() + range.start;
+                !(access & BufferMappingAccessBit::FlushExplicit) && TryAdoptResidentStorage(true)) {
+                NotePersistentMapStateChanged();
             }
             return m_resource.Bytes() + range.start;
         }
@@ -937,6 +895,7 @@ namespace MobileGL::MG_State::GLState {
 #if MOBILEGL_BUILD_DISAGGREGATED
         RefuseLegacyBufferArmFromApplyThread("MappedData");
 #endif
+        CheckResidentStorage();
         return m_resource.Bytes();
     }
 
@@ -950,6 +909,10 @@ namespace MobileGL::MG_State::GLState {
 
     Bool BufferObject::IsBackendPersistentMapped() const {
         return m_resource.IsGpuResident();
+    }
+
+    Bool BufferObject::HasLostMapping() const {
+        return m_mappingLost || (m_isMapped && !m_ownsStagingData && m_resource.IsResidentMapRevoked());
     }
 
     SizeT BufferObject::GetSize() const {
@@ -977,7 +940,7 @@ namespace MobileGL::MG_State::GLState {
         // answer on this side; the frontend flag is client memory.
         RefuseLegacyBufferArmFromApplyThread("HasDefinedContent");
 #endif
-        return m_hasDefinedContent;
+        return m_hasDefinedContent && !m_resource.IsResidentMapRevoked();
     }
 
     Bool BufferObject::IsMapped() const {
@@ -992,7 +955,7 @@ namespace MobileGL::MG_State::GLState {
     }
 
     void* BufferObject::GetMappedPointer() const {
-        if (!m_isMapped) return nullptr;
+        if (!m_isMapped || HasLostMapping()) return nullptr;
         if (m_mappingAccess & BufferMappingAccessBit::Persistent) {
             // GPU-resident maps return the coherent GPU pointer; shadow-backed persistent
             // maps return the shadow. m_resource.Bytes() resolves both.

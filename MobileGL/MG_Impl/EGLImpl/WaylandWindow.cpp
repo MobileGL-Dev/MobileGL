@@ -813,15 +813,18 @@ namespace MobileGL::MG_Impl::EGLImpl::Wayland {
         return UniquePtr<WindowSurface>(new WindowSurface(std::move(impl)));
     }
 
-    Bool WindowSurface::TakeResize(EGLint* width, EGLint* height) {
-        Impl& impl = *m_impl;
+    Bool WindowSurface::GetPendingResize(EGLint* width, EGLint* height) const {
+        const Impl& impl = *m_impl;
         if (impl.window == nullptr || impl.window->width <= 0 || impl.window->height <= 0) return false;
         if (impl.window->width == impl.width && impl.window->height == impl.height) return false;
-        impl.width = impl.window->width;
-        impl.height = impl.window->height;
-        *width = impl.width;
-        *height = impl.height;
+        *width = impl.window->width;
+        *height = impl.window->height;
         return true;
+    }
+
+    void WindowSurface::CommitResize(EGLint width, EGLint height) {
+        m_impl->width = width;
+        m_impl->height = height;
     }
 
     void WindowSurface::OnSessionReplaced() {

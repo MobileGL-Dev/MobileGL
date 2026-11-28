@@ -950,11 +950,6 @@ TEST(RemoteClientControls, DeviceLostRespecifyDoesNotDieOfTheUncarriedBytesCheck
 // before the read. The peer below plays a server that took the read and died before landing
 // it: it counts the record and writes nothing. The map that follows must end BY NAME, never
 // hand the old bytes back as pixels.
-//
-// THE REDS, RUN ONCE: with MOBILEGL_IPC_PBO_READBACK_SYNC=1 the read takes the reply form, the
-// peer sees no pack-buffer record and the child exits 151; without AwaitBufferWriteback's
-// device-lost arm the child still aborts, but as Fatal{UnimplementedWritebackWait}, which names
-// a missing wait rather than a lost device.
 struct PackReadPeer : Codec::WireVerbSink {
     std::atomic<Uint32> packReads{0};
     Bool OnReadPixelsToBuffer(const MGPReadbackToBuffer&) override {
@@ -970,6 +965,63 @@ struct PackReadPeer : Codec::WireVerbSink {
         if (rc != MOBILEGL_OK) ::_exit(150);
     }
 };
+
+void ReadBackWithScriptedPeer(Bool sliced, Bool decline) {
+    StartControlSession();
+    static Bool declineReadback = false;
+    declineReadback = decline;
+    MGPipeResourceOps ops{};
+    ops.Readback = [](MGPipeHandle handle, const MGPReadback& readback) -> Bool {
+        // For a sliced request, deliver the first slice and decline the second.
+        if (declineReadback && (readback.Offset != 0 || readback.Size <= 64)) return false;
+        const Vector<Uint8> bytes(static_cast<SizeT>(readback.Size), 0x37);
+        gMGPipeCallbacks.OnBufferWriteback(
+            handle, readback.Offset,
+            MGPBlobRef{reinterpret_cast<Uint64>(bytes.data()), readback.Size, kMGHostSpanSegNone, 0});
+        return true;
+    };
+    const auto rc = Srv::ServerLoopInstance().RunProbeOnApplyThreadForTesting(
+        [](void* table) {
+            MGPipeSetResourceOps(static_cast<MGPipeResourceOps*>(table));
+            return MOBILEGL_OK;
+        },
+        &ops);
+    if (rc != MOBILEGL_OK) ::_exit(153);
+
+    MG_Config::Features.PipePush |= kMGPipeSubsystemResources;
+    MG_State::pGLContext = MakeUnique<MG_State::GLState::GLContext>();
+    constexpr GLenum kTarget = GL_ARRAY_BUFFER;
+    const SizeT size = sliced ? BufferWritebackSliceBytes() + 1 : 64;
+    GLuint name = 0;
+    MG_Impl::GLImpl::GenBuffers(1, &name);
+    MG_Impl::GLImpl::BindBuffer(kTarget, name);
+    MG_Impl::GLImpl::BufferData(kTarget, size, nullptr, GL_STREAM_READ);
+    const auto& buffer = MG_State::pGLContext->GetBufferObject(name);
+    if (!buffer) ::_exit(154);
+    buffer->MarkGpuWritten();
+    Vector<Uint8> bytes(size, 0);
+    MG_Impl::GLImpl::GetBufferSubData(kTarget, 0, size, bytes.data());
+    if (decline || buffer->HasOutstandingGpuWrite()) ::_exit(155);
+    if (!std::all_of(bytes.begin(), bytes.end(), [](Uint8 byte) { return byte == 0x37; })) ::_exit(156);
+    ClientSessionInstance().Stop();
+    MGPipeSetResourceOps(nullptr);
+}
+
+TEST(RemoteClientControls, SuccessfulWholeAndSlicedReadbacksReturnGpuBytes) {
+    for (const Bool sliced : {false, true}) {
+        SCOPED_TRACE(sliced);
+        ExpectChildSuccess(RunInChild([=] { ReadBackWithScriptedPeer(sliced, false); }));
+    }
+}
+
+TEST(RemoteClientControls, BackendReadbackDeclinePreventsCpuRead) {
+    for (const Bool sliced : {false, true}) {
+        SCOPED_TRACE(sliced);
+        const auto child = RunInChild([=] { ReadBackWithScriptedPeer(sliced, true); });
+        ExpectNamedAbort(child, "Fatal{ReadbackDeclined, \"buffer-writeback\"}");
+        if (sliced) EXPECT_NE(child.Log.find("could not read back 1 bytes"), std::string::npos) << child.Log;
+    }
+}
 
 TEST(RemoteClientControls, APackReadOwedWhenTheDeviceIsLostNeverReadsBackAsTheOldBytes) {
     const auto child = RunInChild([] {

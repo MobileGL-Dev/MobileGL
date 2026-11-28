@@ -611,7 +611,8 @@ namespace MobileGL::MG_Impl::GLImpl {
                 MG_State::pEGLContext && MG_State::pEGLContext->GetCurrentContextClientAPI() == EGL_OPENGL_ES_API;
             const Bool external =
                 images && ClientSideExternalImageExtensionsAllowed() && MG_Impl::EGLImpl::SharedImageYuvAvailable();
-            return ClientSideExtensionList(images, external, EsIdentityActive(), esApi);
+            return ClientSideExtensionList(images, external, EsIdentityActive(), esApi,
+                                           MG_Impl::EGLImpl::ResetNotificationAvailable());
         }
 
         // Robust buffer access as GL 4.5 / KHR_robust_buffer_access_behavior define it: the backend
@@ -671,27 +672,24 @@ namespace MobileGL::MG_Impl::GLImpl {
     // server's, under split), which cannot know about them:
     //   * GL_OES_EGL_image binds the EGL side's dma-buf images, which only a backend with
     //     shared images has (EGLImpl::SharedImagesAvailable);
-    //   * the robustness family - reset notification (glGetGraphicsResetStatus, the contexts'
-    //     EGL reset strategy, GL_CONTEXT_LOST) and the bounded queries (glReadnPixels,
-    //     glGetnUniform*) are this frontend's, whatever the backend. KHR for GL and ES, ARB for
-    //     desktop GL applications that ask for that name, EXT for ES applications that ask for
-    //     that one. Robust buffer ACCESS is a separate promise (GL_CONTEXT_ROBUST_ACCESS) and is
-    //     not implied by any of them.
-    const Vector<const char*>& ClientSideExtensionList(Bool images, Bool external, Bool es, Bool esApi) {
+    //   * the robustness family includes reset reporting, which the split client provides.
+    const Vector<const char*>& ClientSideExtensionList(Bool images, Bool external, Bool es, Bool esApi,
+                                                       Bool robustness) {
         // GL_OES_EGL_image_external(_essl3) only where the server samples YUV images: an
         // external texture is a 2D texture holding the image converted to RGBA, which needs
         // the server to hold the YUV image in the first place (EGLImpl::SharedImageYuvAvailable).
-        static const auto build = [](Bool images, Bool external, Bool es, Bool esApi) {
+        static const auto build = [](Bool images, Bool external, Bool es, Bool esApi, Bool robustness) {
             Vector<const char*> list;
             if (images) list.push_back("GL_OES_EGL_image");
             if (images && external) {
                 list.push_back("GL_OES_EGL_image_external");
                 list.push_back("GL_OES_EGL_image_external_essl3");
             }
-            // An ES context lists no ARB names (KHR-GLES*.exposed_extensions).
-            list.push_back("GL_KHR_robustness");
-            if (!esApi) list.push_back("GL_ARB_robustness");
-            list.push_back("GL_EXT_robustness");
+            if (robustness) {
+                list.push_back("GL_KHR_robustness");
+                if (!esApi) list.push_back("GL_ARB_robustness");
+                list.push_back("GL_EXT_robustness");
+            }
             // Under the ES identity (EsIdentityActive) the ES names of what desktop GL has in core:
             // BGRA textures, render targets and read-backs. GL_BGRA_EXT / GL_BGRA8_EXT as internal
             // formats are taken as RGBA storage (TextureEnumConverter), the byte order being the
@@ -710,14 +708,13 @@ namespace MobileGL::MG_Impl::GLImpl {
             }
             return list;
         };
-        static const Vector<const char*> lists[16] = {
-            build(false, false, false, false), build(false, false, false, true), build(false, false, true, false),
-            build(false, false, true, true),   build(false, true, false, false), build(false, true, false, true),
-            build(false, true, true, false),   build(false, true, true, true),   build(true, false, false, false),
-            build(true, false, false, true),   build(true, false, true, false),  build(true, false, true, true),
-            build(true, true, false, false),   build(true, true, false, true),   build(true, true, true, false),
-            build(true, true, true, true)};
-        return lists[(images ? 8 : 0) + (external ? 4 : 0) + (es ? 2 : 0) + (esApi ? 1 : 0)];
+        static const auto lists = [] {
+            std::array<Vector<const char*>, 32> result;
+            for (SizeT i = 0; i < result.size(); ++i)
+                result[i] = build(i & 8, i & 4, i & 2, i & 1, i & 16);
+            return result;
+        }();
+        return lists[(robustness ? 16 : 0) + (images ? 8 : 0) + (external ? 4 : 0) + (es ? 2 : 0) + (esApi ? 1 : 0)];
     }
 
     // The external-image names are ES extensions (GL_OES_EGL_image_external_essl3 extends ESSL

@@ -9,8 +9,10 @@
 #pragma once
 #include <Includes.h>
 #include <MG_Util/Types.h>
+#include <atomic>
 #include <bit>
 #include <new>
+#include <utility>
 #include <vector>
 
 namespace MobileGL::MG_State::GLState {
@@ -120,21 +122,24 @@ namespace MobileGL::MG_State::GLState {
     // alias Data = Vector<Uint8> used for the shadow.)
     class PipeResource {
     public:
-        Uint8* Bytes() { return m_gpuMapped != nullptr ? static_cast<Uint8*>(m_gpuMapped) : m_shadow->data(); }
+        Uint8* Bytes() { return const_cast<Uint8*>(std::as_const(*this).Bytes()); }
         const Uint8* Bytes() const {
-            return m_gpuMapped != nullptr ? static_cast<const Uint8*>(m_gpuMapped) : m_shadow->data();
+            if (IsGpuResident()) return static_cast<const Uint8*>(m_gpuMapped);
+            if (m_shadow->size() != m_shadowSize) ResizeShadow(m_shadowSize);
+            return m_shadow->data();
         }
 
-        // True once the buffer's bytes have been adopted into backend GPU memory.
-        Bool IsGpuResident() const { return m_gpuMapped != nullptr; }
+        Bool IsGpuResident() const { return m_gpuMapped != nullptr && !IsResidentMapRevoked(); }
+        Bool IsResidentMapRevoked() const { return m_mapLifetime && !m_mapLifetime->load(std::memory_order_acquire); }
 
         // Shadow (re)allocation for non-persistent storage (glBufferData /
         // glBufferStorage before any persistent map). Mirrors the previous
         // power-of-two reserve + exact resize of the old m_dataPtr.
-        void ResizeShadow(SizeT size) {
+        void ResizeShadow(SizeT size) const {
             const SizeT reserved = std::bit_ceil(size == 0 ? SizeT{1} : size);
             m_shadow->reserve(reserved);
             m_shadow->resize(size);
+            m_shadowSize = size;
             // RECORDED HERE, NOT INFERRED FROM capacity(). `reserved` is the count this
             // call asked the allocator for, so ShadowAllocationBytesFor(reserved) is the
             // block the allocator handed back whenever this reserve reallocated - and when
@@ -168,8 +173,9 @@ namespace MobileGL::MG_State::GLState {
         // mapped base as the source of truth and drop the CPU shadow. The caller
         // must have already seeded the GPU memory from the shadow (via the backend
         // AcquirePersistentMap op) before calling this.
-        void AdoptPersistentMap(void* mappedBase) {
+        void AdoptPersistentMap(void* mappedBase, SharedPtr<const std::atomic<Bool>> lifetime) {
             m_gpuMapped = mappedBase;
+            m_mapLifetime = std::move(lifetime);
             m_shadow->clear();
             m_shadow->shrink_to_fit();
             // The block is gone with the shrink; the next ResizeShadow records the next one.
@@ -183,7 +189,10 @@ namespace MobileGL::MG_State::GLState {
         // "unmap": a persistent map the application holds outlives every unmap by
         // definition, and the calls that could redefine such a buffer's store are
         // errors the frontend refuses before reaching here.
-        void ReleasePersistentMap() { m_gpuMapped = nullptr; }
+        void ReleasePersistentMap() {
+            m_gpuMapped = nullptr;
+            m_mapLifetime.reset();
+        }
 
     private:
         // MapAlignedData, not Data: a read-only glMapBuffer hands the application this very
@@ -191,7 +200,9 @@ namespace MobileGL::MG_State::GLState {
         // GL_MIN_MAP_BUFFER_ALIGNMENT grid for either to satisfy ARB_map_buffer_alignment.
         SharedPtr<MapAlignedData> m_shadow = MakeShared<MapAlignedData>();
         void* m_gpuMapped = nullptr;
-        // See ShadowAllocationBytes. Split-only so the pull build's layout does not move (G1).
-        SizeT m_shadowExtent = 0;
+        SharedPtr<const std::atomic<Bool>> m_mapLifetime;
+        // Kept separately from the shadow vector, which is empty while the store is borrowed.
+        mutable SizeT m_shadowExtent = 0;
+        mutable SizeT m_shadowSize = 0;
     };
 } // namespace MobileGL::MG_State::GLState

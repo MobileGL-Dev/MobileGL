@@ -1080,17 +1080,13 @@ namespace MobileGL::MG_Pipe {
         MGPipeRouteResourceFlushRange(record, buffer.MappedData() + offset);
     }
 
-    void MGPipeEmitResourceReadback(BufferObject& buffer) {
-        // Whole-buffer by contract (BufferObject.h: the op pulls the backend's current
-        // contents for the WHOLE buffer into the shadow). The split arm's slicing lives in
-        // the CALLER (BufferObject::SyncGpuWrites): what "whole" costs is decided by the
-        // event ring's capacity, which this layer does not read.
-        MGPipeEmitResourceReadbackRange(buffer, 0, buffer.GetSize());
+    Bool MGPipeEmitResourceReadback(BufferObject& buffer) {
+        return MGPipeEmitResourceReadbackRange(buffer, 0, buffer.GetSize());
     }
 
-    void MGPipeEmitResourceReadbackRange(BufferObject& buffer, SizeT offset, SizeT size) {
+    Bool MGPipeEmitResourceReadbackRange(BufferObject& buffer, SizeT offset, SizeT size) {
         const MGPipeHandle handle = ContentHandleFor(buffer, "resource_readback");
-        if (MGPipeHandleIsNull(handle)) return;
+        if (MGPipeHandleIsNull(handle)) return false;
         MGPReadback record{};
         record.Res = handle;
         record.Offset = offset;
@@ -1098,20 +1094,11 @@ namespace MobileGL::MG_Pipe {
         if (MG_Util::PipeStats::Enabled()) {
             MG_Util::PipeStats::AddCalls(MG_Util::PipeStats::CallClass::ResourceReadbacks, 1);
         }
-        // The answer travels back through MGPipeClientOnBufferWriteback, and the server's
-        // epoch bump happens AFTER that writeback, never before.
-        MGPipeRouteResourceReadback(record);
+        return MGPipeRouteResourceReadback(record);
     }
 
-    // NO UnmapPersistent PRODUCER IN P3a, AND THAT IS DELIBERATE. The catalog has the call
-    // and wire implemented it, but D-J forbids new behavior and there is nothing to convert:
-    // BufferBackendOps has seven hooks and none of them is an unmap, and
-    // PipeResource::ReleasePersistentMap() (BufferObject.cpp, from RedefineStorage) tells the
-    // backend nothing today - it learns from the Respecify that follows. Emitting
-    // unmap_persistent here would therefore be a new call to a backend that has never been
-    // told about a release, so the client emits none and the applier's refusal counter stays
-    // at 0 for it. The producer lands with the phase that gives the backend an unmap hook.
-    void* MGPipeEmitMapPersistent(BufferObject& buffer) {
+    // A storage redefinition ends the donation through the respecify record.
+    void* MGPipeEmitMapPersistent(BufferObject& buffer, SharedPtr<const std::atomic<Bool>>& lifetime) {
         const MGPipeHandle handle = ContentHandleFor(buffer, "map_persistent");
         if (MGPipeHandleIsNull(handle)) return nullptr;
         MGPipeResourceTrackerInstance().NoteMapPersistent();
@@ -1123,13 +1110,20 @@ namespace MobileGL::MG_Pipe {
         if (MG_Util::PipeStats::Enabled()) {
             MG_Util::PipeStats::AddCalls(MG_Util::PipeStats::CallClass::MapPersistentRoundtrips, 1);
         }
-        return MGPipeRouteMapPersistent(BufferHandleOnly(handle), buffer.GetSize(), buffer.MappedData());
+        lifetime = MGPipeWatchResidentBuffer(handle);
+        void* base = MGPipeRouteMapPersistent(BufferHandleOnly(handle), buffer.GetSize(),
+                                              buffer.HasDefinedContent() ? buffer.MappedData() : nullptr);
+        if (base != nullptr && lifetime->load(std::memory_order_acquire)) return base;
+        MGPipeRevokeResidentBuffer(handle);
+        lifetime.reset();
+        return nullptr;
     }
 
     Bool MGPipeEmitResourceDestroyAndFree(BufferObject& buffer) {
         MGPipeResourceTracker& tracker = MGPipeResourceTrackerInstance();
         const MGPipeHandle handle = tracker.Find(buffer);
         if (MGPipeHandleIsNull(handle)) return false;
+        MGPipeRevokeResidentBuffer(handle);
         // THE LATCHED ANSWER, not the live one (m12): create and destroy are gated at two
         // different moments, and a buffer constructed while a backend's table was registered
         // and destroyed after UnregisterBufferBackendOps() would otherwise free its slot with
