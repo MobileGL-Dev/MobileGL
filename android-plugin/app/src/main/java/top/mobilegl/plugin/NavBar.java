@@ -35,8 +35,8 @@ public final class NavBar {
         LinearLayout bar = new LinearLayout(activity);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setBackgroundColor(COLOR_BAR);
-        addTab(activity, bar, "POST", PostActivity.class, currentTab == TAB_POST);
-        addTab(activity, bar, "Render Server", ServerControlActivity.class, currentTab == TAB_SERVER);
+        addTab(activity, bar, "Diagnostics", PostActivity.class, currentTab == TAB_POST);
+        addTab(activity, bar, "Server", ServerControlActivity.class, currentTab == TAB_SERVER);
         root.addView(bar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, BAR_HEIGHT_DP)));
         return root;

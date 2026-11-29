@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -75,32 +76,44 @@ public final class ServerControlActivity extends Activity {
         setContentView(NavBar.wrap(this, scrollView, NavBar.TAB_SERVER));
 
         contentLayout.addView(makeText("MobileGL Render Server", 20, COLOR_TEXT, true));
+        listenField = addField(contentLayout, "Listen address", DEFAULT_ENDPOINT, dp(12));
+        listenField.setHint("tcp://host:port or @name");
+        LinearLayout tokenRow = new LinearLayout(this);
+        tokenRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        tokenField = addField(contentLayout, "Access token", "", dp(8));
+        tokenField.setHint("16+ bytes for remote access");
+        contentLayout.removeView(tokenField);
+        contentLayout.addView(tokenRow);
+        tokenRow.addView(tokenField, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
-        TextView hint = makeText(
-                "Starts the render server. Offscreen (default): the supervisor "
-                        + "(libMobileGLServer.so --serve) runs as a foreground service. On-screen "
-                        + "window: the server runs in a display Activity that renders the client's "
-                        + "frames onto this screen (clients opt in with MOBILEGL_IPC_SURFACE=server). "
-                        + "Endpoint forms: tcp://host:port for remote clients, @name for an "
-                        + "on-device abstract socket, or a filesystem path (relative to the app's "
-                        + "files dir) for on-device clients. Non-loopback TCP requires a token of at "
-                        + "least " + MIN_TOKEN_BYTES + " bytes; unix endpoints need none, but GL programs "
-                        + "from other apps (Termux, adb shell) reach the server through its broker, which "
-                        + "needs one (see the launch command below). Extra env "
-                        + "uses the KEY=VALUE;KEY grammar (e.g. MOBILEGL_BACKEND_TYPE=DirectVulkan). "
-                        + "One server per device: the two modes replace each other.",
-                12, COLOR_INFO, false);
-        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        hintParams.topMargin = dp(8);
-        contentLayout.addView(hint, hintParams);
+        Button generate = new Button(this);
+        generate.setText("Generate");
+        generate.setAllCaps(false);
+        generate.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        generate.setOnClickListener(v -> {
+            byte[] bytes = new byte[16];
+            new java.security.SecureRandom().nextBytes(bytes);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : bytes)
+                hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+            tokenField.setText(hex.toString());
+        });
+        tokenRow.addView(generate);
 
-        listenField = addField(contentLayout, "Listen endpoint", DEFAULT_ENDPOINT, dp(16));
-        tokenField = addField(contentLayout, "Auth token (empty = loopback only)", "", dp(8));
-        envField = addField(contentLayout, "Extra env (optional)", "", dp(8));
+        Button advanced = new Button(this);
+        advanced.setText("Advanced settings");
+        advanced.setAllCaps(false);
+        contentLayout.addView(advanced);
+        LinearLayout advancedFields = new LinearLayout(this);
+        advancedFields.setOrientation(LinearLayout.VERTICAL);
+        advancedFields.setVisibility(View.GONE);
+        contentLayout.addView(advancedFields);
+        envField = addField(advancedFields, "Environment variables", "", 0);
+        envField.setHint("KEY=VALUE;KEY");
+        advanced.setOnClickListener(v -> toggleSection(advanced, advancedFields, "Advanced settings"));
 
         onScreenBox = new CheckBox(this);
-        onScreenBox.setText("On-screen window (render client frames onto this screen)");
+        onScreenBox.setText("Show output on screen");
         onScreenBox.setTextColor(COLOR_TEXT);
         onScreenBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(
@@ -141,7 +154,7 @@ public final class ServerControlActivity extends Activity {
         addExternalClientSection(contentLayout);
 
         if (isServerRunning()) {
-            setStatus("A server is running (started outside this screen).", COLOR_WARN);
+            setStatus("Running", COLOR_WARN);
         } else {
             setStatus("Stopped.", COLOR_INFO);
         }
@@ -384,42 +397,35 @@ public final class ServerControlActivity extends Activity {
     // helper class, the broker component, and how the token travels (the environment, never argv).
 
     private TextView launchCommandView;
+    private Button copyLaunchButton;
 
     private void addExternalClientSection(LinearLayout parent) {
-        TextView title = makeText("Same-device GL programs (Termux, adb shell, other apps)", 14, COLOR_TEXT, true);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        titleParams.topMargin = dp(20);
-        parent.addView(title, titleParams);
+        Button localClients = new Button(this);
+        localClients.setText("Local clients");
+        localClients.setAllCaps(false);
+        parent.addView(localClients);
+        LinearLayout details = new LinearLayout(this);
+        details.setOrientation(LinearLayout.VERTICAL);
+        details.setVisibility(View.GONE);
+        parent.addView(details);
+        localClients.setOnClickListener(v -> toggleSection(localClients, details, "Local clients"));
 
         launchCommandView = makeText("", 12, COLOR_INFO, false);
         launchCommandView.setTextIsSelectable(true);
         LinearLayout.LayoutParams commandParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         commandParams.topMargin = dp(8);
-        parent.addView(launchCommandView, commandParams);
+        details.addView(launchCommandView, commandParams);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rowParams.topMargin = dp(8);
-        parent.addView(row, rowParams);
-
-        Button generate = new Button(this);
-        generate.setText("Generate token");
-        generate.setAllCaps(false);
-        generate.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        generate.setOnClickListener(v -> {
-            byte[] bytes = new byte[16];
-            new java.security.SecureRandom().nextBytes(bytes);
-            StringBuilder hex = new StringBuilder();
-            for (byte b : bytes) hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
-            tokenField.setText(hex.toString());
-        });
-        row.addView(generate);
+        details.addView(row, rowParams);
 
         Button copy = new Button(this);
+        copyLaunchButton = copy;
         copy.setText("Copy launch command");
         copy.setAllCaps(false);
         copy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -431,8 +437,7 @@ public final class ServerControlActivity extends Activity {
             android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MobileGL launch command",
                     launchCommand(tokenField.getText().toString())));
-            setStatus("Launch command copied (it carries the token: paste it only where you run the program).",
-                    COLOR_INFO);
+            android.widget.Toast.makeText(this, "Command copied", android.widget.Toast.LENGTH_SHORT).show();
         });
 
         tokenField.addTextChangedListener(new android.text.TextWatcher() {
@@ -453,19 +458,15 @@ public final class ServerControlActivity extends Activity {
         if (launchCommandView == null) return;
         String token = tokenField.getText().toString();
         boolean usable = token.getBytes().length >= ExternalClientBroker.MIN_TOKEN_BYTES;
-        StringBuilder text = new StringBuilder();
-        if (!usable) {
-            text.append("Needs an Auth token of at least ").append(ExternalClientBroker.MIN_TOKEN_BYTES)
-                    .append(" bytes (Generate token), then start the server offscreen.\n\n");
-        }
-        text.append(launchCommand(usable ? token : "<token>")).append("\n\n")
-                .append("Broker: ").append(getPackageName()).append('/').append(ExternalClientBroker.class.getName())
-                .append("\nThe token travels in the environment (MOBILEGL_IPC_TOKEN, or MOBILEGL_IPC_TOKEN_FILE=<file>)")
-                .append(", never on the command line. The program runs over shared memory, off the one cpu core")
-                .append(" the server's render thread takes (--keep-affinity to opt out); the server keeps")
-                .append(" running as a foreground service. Battery: set both this app and the client's app to")
-                .append(" \"No restrictions\".");
-        launchCommandView.setText(text.toString());
+        launchCommandView.setText(usable ? launchCommand("<token>")
+                                         : "Generate a token, then start the server with on-screen output off.");
+        copyLaunchButton.setEnabled(usable);
+    }
+
+    private void toggleSection(Button button, LinearLayout section, String title) {
+        boolean opening = section.getVisibility() != View.VISIBLE;
+        section.setVisibility(opening ? View.VISIBLE : View.GONE);
+        button.setText(opening ? "Hide " + title.toLowerCase(Locale.ROOT) : title);
     }
 
     /** {host, port} for tcp://host:port, or null. */

@@ -1701,18 +1701,13 @@ namespace MobileGL::MG_Util::SelfTest {
     namespace {
         Optional<DriverBugFinding> ProbeLayeredBlitDestinationBug(const GLESFunctionsTable& gl) {
             if (!BlitIgnoresDestinationArrayLayer(gl)) return std::nullopt;
-            return DriverBugFinding{"glBlitFramebuffer ignores the destination array layer", DriverBugVerdict::Fixed,
-                                    "a glBlitFramebuffer whose DRAW framebuffer attaches a non-zero array layer with "
-                                    "glFramebufferTextureLayer writes to layer 0 instead, and raises no error doing "
-                                    "it. Measured here on the color aspect; the depth aspect behaves the same way on "
-                                    "the device this was characterized on. The layer is honored everywhere else on "
-                                    "the same driver - the blit's own SOURCE layer is read correctly, which is this "
-                                    "probe's control - so neither layered attachments nor blitting is withdrawn. "
-                                    "MobileGL performs such a blit with glCopyImageSubData instead, which takes the "
-                                    "destination layer explicitly and honors it here, and applies that substitute to "
-                                    "the depth and stencil aspects as well; a blit that scales, flips, changes format, "
-                                    "resolves samples or is clipped by the scissor cannot be expressed as a copy and "
-                                    "is still handed to the driver"};
+            return DriverBugFinding{
+                "glBlitFramebuffer ignores the destination array layer", DriverBugVerdict::Fixed,
+                "Blits silently write to array layer zero when a different destination layer "
+                "is attached. The probe confirms this for color, and the same behavior has been "
+                "observed for depth. Source-layer selection works. MobileGL uses "
+                "glCopyImageSubData for compatible color, depth and stencil blits. The driver "
+                "still handles scaling, flipping, format conversion, resolves and scissor clipping."};
         }
 
         // ===================== EXPLICIT VERTEX INPUT LOCATION CEILING =====================
@@ -2544,130 +2539,99 @@ namespace MobileGL::MG_Util::SelfTest {
         Optional<DriverBugFinding> ProbeExplicitVertexInputLocationCeilingBug(const GLESFunctionsTable& gl) {
             const VertexInputLocationCeilingMeasurement& measurement = ExplicitVertexInputLocationCeiling(gl);
             if (!measurement.detected) return std::nullopt;
-            String detail = format("GL_MAX_VERTEX_ATTRIBS is {} but the ESSL compiler refuses "
-                                   "layout(location = N) on a vertex input for every N at or above {} - so {} of "
-                                   "the {} attributes advertised cannot be declared at all",
-                                   measurement.advertisedMaxVertexAttribs, measurement.usableLocations,
-                                   measurement.advertisedMaxVertexAttribs - measurement.usableLocations,
-                                   measurement.advertisedMaxVertexAttribs);
+            String detail = format("The driver advertises {} vertex inputs, but the ESSL compiler rejects explicit "
+                                   "locations at or above {}.",
+                                   measurement.advertisedMaxVertexAttribs, measurement.usableLocations);
             if (!measurement.driverMessage.empty()) {
-                detail += format(" - the driver says \"{}\"", measurement.driverMessage);
+                detail += format(" The driver reported \"{}\".", measurement.driverMessage);
             }
             detail += measurement.bindAttribLocationReachesAdvertisedMax
-                          ? format(". The same driver ACCEPTS glBindAttribLocation({}) on an unqualified "
-                                   "input and resolves it correctly, so the attributes are there and only "
-                                   "the layout qualifier is capped",
+                          ? format(" glBindAttribLocation can still bind an unqualified input at location {}.",
                                    measurement.advertisedMaxVertexAttribs - 1)
-                          : ". glBindAttribLocation does not reach those locations either, so the "
-                            "attributes appear genuinely absent rather than merely unspellable";
-            detail += format(". MobileGL emits its vertex inputs as layout qualifiers, so it advertises the "
-                             "{} locations it can actually deliver rather than the {} the driver claims. An "
-                             "application asking for more used to be handed a count it could not build a "
-                             "shader against, which failed at the stage compile with no way back",
-                             measurement.usableLocations, measurement.advertisedMaxVertexAttribs);
+                          : " glBindAttribLocation cannot reach the highest advertised location either.";
+            detail += format(" MobileGL reports {} usable locations because it emits explicit locations.",
+                             measurement.usableLocations);
             return DriverBugFinding{"Vertex input layout(location) capped below GL_MAX_VERTEX_ATTRIBS",
                                     DriverBugVerdict::Fixed, Move(detail)};
         }
 
         Optional<DriverBugFinding> ProbeGeometryWriteAfterEmitBug(const GLESFunctionsTable& gl) {
             if (!GeometryStageSsboWriteAfterEmitDropped(gl)) return std::nullopt;
-            String detail = "the driver silently discards shader storage buffer writes a geometry shader "
-                            "issues after its last EmitVertex()/EndPrimitive(); the identical write issued "
-                            "BEFORE the emit lands, for both point and triangle geometry shaders. ";
+            String detail = "The driver drops geometry shader storage writes after the last vertex emission. "
+                            "Writes before emission succeed for points and triangles. ";
             // The repair follows the knob, so the row describes what this process does.
             if (MG_Config::Features.EsprytDeferGeometryEmits == MG_Config::QuirkOverride::ForceOff) {
-                detail += "THE REPAIR IS DISABLED in this process (MOBILEGL_ESPRYT_DEFER_GEOMETRY_EMITS), so a "
-                          "geometry shader that writes after emitting loses those writes";
+                detail += "MOBILEGL_ESPRYT_DEFER_GEOMETRY_EMITS disables the workaround in this process.";
                 return DriverBugFinding{"Geometry-stage storage writes after EmitVertex", DriverBugVerdict::Unfixable,
                                         Move(detail)};
             }
-            detail += "DirectGLES defers every EmitVertex()/EndPrimitive() of a geometry stage that writes "
-                      "memory: the outputs are snapshotted at each emit and the vertices replayed after the "
-                      "shader body returns (DeferGeometryEmitsPass), so every write lands before any emit; "
-                      "override with MOBILEGL_ESPRYT_DEFER_GEOMETRY_EMITS";
+            detail += "DirectGLES saves vertex outputs and replays emission after the shader finishes. "
+                      "MOBILEGL_ESPRYT_DEFER_GEOMETRY_EMITS controls this workaround.";
             return DriverBugFinding{"Geometry-stage storage writes after EmitVertex", DriverBugVerdict::Fixed,
                                     Move(detail)};
         }
 
         Optional<DriverBugFinding> ProbeStaleSharedMemoryLoadBug(const GLESFunctionsTable& gl) {
             if (!SharedMemoryLoadsGoStale(gl)) return std::nullopt;
-            String detail = "the ES compiler treats ordinary loads from shared variables as pure: two reads of one "
-                            "shared word separated by a store and barrier() (memoryBarrierShared() too) return the "
-                            "first value, and a read can move past a later store; atomicAdd(x, 0u) reads of the same "
-                            "words stay in place. ";
+            String detail = "Ordinary shared-memory reads can reuse stale values across barrier() or "
+                            "memoryBarrierShared() and can move past a later store. Atomic reads stay ordered. ";
             if (MG_Config::Features.EsprytAtomicSubgroupScratch == MG_Config::QuirkOverride::ForceOff) {
-                detail += "THE REPAIR IS DISABLED in this process (MOBILEGL_ESPRYT_ATOMIC_SUBGROUP_SCRATCH), so "
-                          "an emulated subgroup operation can see the lanes of an earlier one";
+                detail += "MOBILEGL_ESPRYT_ATOMIC_SUBGROUP_SCRATCH disables the workaround, so emulated subgroup "
+                          "operations can read values from earlier operations.";
                 return DriverBugFinding{"Shared-memory loads go stale across barrier()", DriverBugVerdict::Unfixable,
                                         Move(detail)};
             }
-            detail += "DirectGLES's subgroup emulation reads its workgroup scratch through atomic loads "
-                      "(EmulateSubgroupsPass), so emulated subgroup operations see every lane's current value; "
-                      "an application's own shared-memory code is passed through as written; override with "
-                      "MOBILEGL_ESPRYT_ATOMIC_SUBGROUP_SCRATCH";
+            detail += "DirectGLES uses atomic reads for emulated subgroup scratch. Application shared-memory code "
+                      "runs as written. MOBILEGL_ESPRYT_ATOMIC_SUBGROUP_SCRATCH controls this workaround.";
             return DriverBugFinding{"Shared-memory loads go stale across barrier()", DriverBugVerdict::Fixed,
                                     Move(detail)};
         }
 
         Optional<DriverBugFinding> ProbeEmptyImageUnitBug(const GLESFunctionsTable& gl) {
             if (!EmptyImageUnitsReadNonzero(gl)) return std::nullopt;
-            String detail = "a load through an image unit with no texture bound returns alpha 1 where GL 4.6 8.26 "
-                            "says every channel is 0. ";
+            String detail =
+                "An unbound image unit reads alpha 1. OpenGL 4.6 section 8.26 specifies zero in all channels. ";
             if (MG_Config::Features.EsprytInvalidImagePlaceholder == MG_Config::QuirkOverride::ForceOff) {
-                detail += "THE REPAIR IS DISABLED in this process (MOBILEGL_ESPRYT_INVALID_IMAGE_PLACEHOLDER), so "
-                          "a load through an invalid image unit reads alpha 1";
+                detail += "MOBILEGL_ESPRYT_INVALID_IMAGE_PLACEHOLDER disables the workaround in this process.";
                 return DriverBugFinding{"Empty image units read nonzero", DriverBugVerdict::Unfixable, Move(detail)};
             }
-            detail += "DirectGLES binds an image unit whose texture lacks the bound level to a zeroed 1x1 texture "
-                      "of the bind's shape, so its loads read 0 (a store through that unit can still be read back "
-                      "through the same unit at texel 0 within one pass); a unit the application left empty stays "
-                      "empty; override with MOBILEGL_ESPRYT_INVALID_IMAGE_PLACEHOLDER";
+            detail += "DirectGLES substitutes a zeroed 1x1 texture of the bound image type when the level is missing. "
+                      "Texel zero can retain writes within the same pass. Unbound units stay empty. "
+                      "MOBILEGL_ESPRYT_INVALID_IMAGE_PLACEHOLDER controls this workaround.";
             return DriverBugFinding{"Empty image units read nonzero", DriverBugVerdict::Fixed, Move(detail)};
         }
 
         Optional<DriverBugFinding> ProbeR32FMultisampleSwizzleBug(const GLESFunctionsTable& gl) {
             if (!R32FMultisampleSwizzleCorrupted(gl)) return std::nullopt;
             return DriverBugFinding{"R32F multisample fetch through a swizzled alpha", DriverBugVerdict::Unfixable,
-                                    "texelFetch() on an R32F GL_TEXTURE_2D_MULTISAMPLE texture whose "
-                                    "GL_TEXTURE_SWIZZLE_A is not the default returns uninitialized memory - a "
-                                    "different value every run - for any sample index other than 0, from the SECOND "
-                                    "such program in the context onward. The identical fetch with the default alpha "
-                                    "swizzle, at sample index 0, or through .x instead of .w is correct, so neither "
-                                    "R32F multisample targets nor texture swizzles are withdrawn. No substitute was "
-                                    "adopted: widening every R32F multisample target to RG32F would sidestep it and "
-                                    "doubles multisample memory, which was declined. A shader that fetches a non-zero "
-                                    "sample through a swizzled alpha cannot be relied on here"};
+                                    "With a nondefault alpha swizzle, texelFetch reads uninitialized alpha for "
+                                    "nonzero samples starting with the second such program in the context. "
+                                    "Sample zero, red-channel reads and the default swizzle work. R32F multisampling "
+                                    "and swizzles remain available. Widening to RG32F would double storage."};
         }
 
         Optional<DriverBugFinding> ProbeImageLocationPerNameBug(const GLESFunctionsTable& gl) {
             const ImageLocationBudgetMeasurement& measurement = ImageLocationPerNameBudget(gl);
             if (!measurement.detected) return std::nullopt;
-            String detail = format("this driver's image-location budget is charged per distinct uniform NAME, not per "
-                                   "image unit: a vertex+geometry+fragment program declaring {} image uniform(s) per "
-                                   "stage links when all three stages share one set of names ({} distinct) and is "
-                                   "rejected when each stage names its own copies ({} distinct), with the same "
-                                   "bindings, the same qualifiers and the same stores either way",
+            String detail = format("The driver counts distinct image uniform names. With {} uniforms per stage "
+                                   "across vertex, geometry and fragment stages, linking succeeds with {} shared "
+                                   "names and fails with {} stage-specific names. Bindings, qualifiers and stores "
+                                   "are identical.",
                                    measurement.perStageImageUniforms, measurement.controlDistinctNames,
                                    measurement.subjectDistinctNames);
             if (!measurement.driverMessage.empty()) {
-                detail += format(" - the driver says \"{}\"", measurement.driverMessage);
+                detail += format(" The driver reported \"{}\".", measurement.driverMessage);
             }
-            detail += ". MobileGL names a repaired image uniform after the REPAIR rather than after the "
-                      "stage, so stages that use an image alike keep one shared name and stay merged; "
-                      "applications never see the link failure";
+            detail += " MobileGL shares the same uniform name across stages when they use the same image repair.";
             return DriverBugFinding{"Image locations charged per uniform name", DriverBugVerdict::Fixed, Move(detail)};
         }
 
         Optional<DriverBugFinding> ProbeCrossStageImageQualifierMergeBug(const GLESFunctionsTable& gl) {
             if (!CrossStageImageQualifierMergeDropsWrites(gl)) return std::nullopt;
             return DriverBugFinding{"Cross-stage image qualifier merge discards writes", DriverBugVerdict::Fixed,
-                                    "an image declared `coherent writeonly` in one stage and `coherent readonly` in "
-                                    "another under the SAME name is merged into one uniform whose writing stage's "
-                                    "imageStore()s are then silently discarded - every fragment reads the "
-                                    "pre-store value. The identical shader pair with the two halves renamed keeps "
-                                    "every store, which is what proves the stage's image writes work and only the "
-                                    "merge is at fault. MobileGL renames the two halves (mg_imageWo_ / mg_imageRo_) so "
-                                    "the driver cannot merge them, and application behavior is correct"};
+                                    "The driver merges same-name coherent read-only and write-only images across "
+                                    "stages and drops the stores. MobileGL gives the two uniforms distinct names, "
+                                    "which preserves the writes."};
         }
 
         Optional<DriverBugFinding> ProbeImageCoherencyResidualBug(const GLESFunctionsTable& gl) {
@@ -2678,18 +2642,12 @@ namespace MobileGL::MG_Util::SelfTest {
             };
             return DriverBugFinding{
                 "Image write-to-read ordering within one invocation", DriverBugVerdict::Unfixable,
-                format("an imageLoad() does not observe the imageStore() that precedes it in the same "
-                       "fragment invocation for {} of {} texels ({:.2f}%) under the STRONGEST shape "
-                       "ESSL offers - a `coherent volatile` readonly/writeonly pair on one binding "
-                       "with both memoryBarrierImage() and memoryBarrier() between the store and the "
-                       "read - which is what leaves nothing to substitute. The shape MobileGL emits "
-                       "today (`coherent` plus memoryBarrierImage()) misses {} ({:.2f}%) on this "
-                       "driver. The same dependency split across two draws with a glMemoryBarrier and "
-                       "a glFinish between them is clean, so writes do become visible; it is the "
-                       "ordering inside one invocation that is not honored. MobileGL keeps the "
-                       "coherent pair and the barrier - without them every texel is wrong - and a "
-                       "shader that reads back its own image write within one invocation cannot be "
-                       "relied on here",
+                format("An image read after a write in the same fragment invocation returned stale data for {} of {} "
+                       "texels ({:.2f}%) even with coherent volatile declarations and both image and general memory "
+                       "barriers. "
+                       "MobileGL's coherent declarations and image barrier missed {} texels ({:.2f}%). "
+                       "Removing them caused all texels to fail. Separate draws synchronized with glMemoryBarrier "
+                       "and glFinish read back every write.",
                        measurement.mismatchedTexels, measurement.totalTexels, percentOf(measurement.mismatchedTexels),
                        measurement.emittedShapeMismatchedTexels, percentOf(measurement.emittedShapeMismatchedTexels))};
         }
@@ -2697,21 +2655,12 @@ namespace MobileGL::MG_Util::SelfTest {
         Optional<DriverBugFinding> ProbeLocatedIoBlockPayloadBug(const GLESFunctionsTable& gl) {
             const LocatedIoBlockMeasurement& measurement = LocatedIoBlocksLosePayload(gl);
             if (!measurement.detected) return std::nullopt;
-            String detail = "an inter-stage interface block that carries an explicit layout(location = N) "
-                            "delivers NOTHING once a geometry (or tessellation) stage is in the pipeline: the "
-                            "stages compile, the program links with an empty info log, the draw raises no "
-                            "error, and the consuming stage reads zeroes. The byte-identical program with the "
-                            "qualifier removed from the blocks carries its payload correctly, which is what "
-                            "makes this a LOCATION defect rather than an interface-block one - blocks "
-                            "themselves work here";
+            String detail = "With tessellation or geometry stages, an explicit interface block location causes "
+                            "the consumer to read zeros even though compilation, linking and drawing succeed. "
+                            "The payload arrives when the location qualifier is removed.";
             detail += measurement.alsoAffectsVertexToFragment
-                          ? ". A located block between a VERTEX and a FRAGMENT stage is lost on "
-                            "this driver too, so the defect is wider than the repair below "
-                            "reaches: MobileGL only drops the qualifier for programs that have a "
-                            "tessellation or geometry stage, and a located block in a plain "
-                            "vertex+fragment program is still emitted as the application wrote it"
-                          : ". A located block between a VERTEX and a FRAGMENT stage is delivered "
-                            "correctly on the same driver, which is what scopes the repair";
+                          ? " Located blocks also fail in vertex-to-fragment programs, outside the workaround's scope."
+                          : " Located blocks work in vertex-to-fragment programs.";
             // The repair can be switched off from the environment, and a report that said
             // "Fixed" while the strip was disabled would be describing a build nobody is
             // running. The verdict follows what this process will actually do, not what the
@@ -2719,15 +2668,11 @@ namespace MobileGL::MG_Util::SelfTest {
             const Bool repairDisabled =
                 MG_Config::Features.EsprytUnlocatedIoBlocks == MG_Config::QuirkOverride::ForceOff;
             if (repairDisabled) {
-                detail += ". THE REPAIR IS DISABLED in this process: MOBILEGL_ESPRYT_UNLOCATED_IO_BLOCKS "
-                          "is set to force located blocks ON, so DirectGLES emits the location "
-                          "qualifier the driver cannot honor and the payload is lost. Unset the "
-                          "variable to get the repair back";
+                detail += " MOBILEGL_ESPRYT_UNLOCATED_IO_BLOCKS forces the faulty qualifiers on. "
+                          "The workaround is inactive.";
             } else {
-                detail += ". MobileGL emits a tessellation/geometry program's interface blocks with no "
-                          "location qualifier at all (StripIoBlockLocationsPass) and lets ES match them "
-                          "by block name and member sequence, which it does; the locations were invented "
-                          "by the cross-stage IO resolver rather than written by the application";
+                detail += " MobileGL removes generated block locations in tessellation and geometry programs. "
+                          "The driver then matches blocks by name and member order.";
             }
             return DriverBugFinding{"Located inter-stage interface blocks carry no payload",
                                     (repairDisabled || measurement.alsoAffectsVertexToFragment)
@@ -2746,28 +2691,18 @@ namespace MobileGL::MG_Util::SelfTest {
             // its Auto default - which is also what the widening itself consults, so the row
             // and the behavior cannot disagree.
             const Bool widened = MG_Config::Features.EsprytWidenPacked16Storage != MG_Config::QuirkOverride::ForceOff;
-            String detail = "the driver stores SOME 16-bit packed images (RGB565 / RGB5_A1 / RGBA4) with the "
-                            "R/G/B/A fields packed from the other end of the word - which allocations get the "
-                            "*_REV layout depends on shape and context history (measured here on a 30x30x12 "
-                            "three-level 2D array, every level of it) - so a glCopyImageSubData, a raw "
-                            "texel-block move, between a mirrored allocation and a plain one lands the fields "
-                            "reversed (a 5551 word 0x0047 arrives as 0x8C20). Uploads and readbacks of the "
-                            "same image are clean - the driver decodes its own layout consistently, which is "
-                            "this probe's second control - so only the raw-copy path ever crosses the two "
-                            "layouts. ";
+            String detail = "The driver reverses the packed fields of some RGB565, RGB5_A1 and RGBA4 allocations. "
+                            "This depends on image shape and context history. The probe found it at all three levels "
+                            "of a 30x30x12 array. A raw glCopyImageSubData between different layouts changed a "
+                            "RGB5_A1 word from 0x0047 to 0x8C20. Uploads and readbacks within one image succeed. ";
             if (widened) {
-                detail += "MobileGL stores these three formats as 8-bit-per-channel ES storage on this "
-                          "driver instead (GL_RGB8 / GL_RGBA8, the storage their canonical shadow "
-                          "already holds and the client word round-trips through exactly), so no "
-                          "16-bit packed image is left for a copy to disagree about, at twice the "
-                          "memory for images of those formats; override with "
-                          "MOBILEGL_ESPRYT_WIDEN_PACKED16_STORAGE";
+                detail += "MobileGL uses RGB8 or RGBA8 storage to preserve exact packed values at twice the "
+                          "storage cost. MOBILEGL_ESPRYT_WIDEN_PACKED16_STORAGE controls storage widening.";
                 return DriverBugFinding{
                     "glCopyImageSubData mirrors 16-bit packed texels between differently-laid-out images",
                     DriverBugVerdict::Fixed, detail};
             }
-            detail += "MOBILEGL_ESPRYT_WIDEN_PACKED16_STORAGE=0 keeps the native narrow storage, so such "
-                      "copies are left exactly as the driver delivers them, mirrored words included";
+            detail += "MOBILEGL_ESPRYT_WIDEN_PACKED16_STORAGE=0 keeps native storage and leaves raw copies affected.";
             return DriverBugFinding{
                 "glCopyImageSubData mirrors 16-bit packed texels between differently-laid-out images",
                 DriverBugVerdict::Unfixable, detail};
@@ -2810,22 +2745,15 @@ namespace MobileGL::MG_Util::SelfTest {
         using namespace MG_Backend::DirectVulkan;
         if (EvaluateWireDepthResolveProbe(measurement) != WireDepthResolveProbeVerdict::RenderPassResolveBroken)
             return std::nullopt;
-        String detail =
-            "a render pass whose subpass carries a VK_KHR_depth_stencil_resolve attachment (SAMPLE_ZERO) and "
-            "records no draw leaves its single-sample resolve target unwritten, while MobileGL's shader "
-            "resolve pass fed the same multisample inputs resolves them correctly - measured here on 4x4 "
-            "4-sample images cleared to depth 0.25 / stencil 0x5A over a depth 0.75 / stencil 0xA5 "
-            "sentinel: ";
+        String detail = "A draw-free SAMPLE_ZERO render pass leaves the resolve target unwritten. "
+                        "The shader control resolves the same 4x4, 4-sample images (depth 0.25 and stencil 0x5A "
+                        "over depth 0.75 and stencil 0xA5). ";
         detail += DescribeWireDepthResolveProbe(measurement);
-        detail += ". On the split, inproc and tcp transports a multisample depth/stencil resolve "
-                  "(glBlitFramebuffer out of a multisample framebuffer) therefore takes the shader pass "
-                  "first - sample 0 fetched and written through gl_FragDepth / gl_FragStencilRefARB - and "
-                  "keeps the render pass only as the fallback for what the shader cannot write; the "
-                  "monolith transport never records that render pass";
+        detail += ". Split, inproc and TCP transports try the sample-zero shader resolve first and use the "
+                  "render pass for any aspect the shader cannot write. The monolith transport skips this pass.";
         if (!shaderStencilExport) {
-            detail += ". THIS DEVICE HAS NO VK_EXT_shader_stencil_export, so a fragment shader cannot write "
-                      "the stencil aspect: a STENCIL resolve still falls back to the render pass and reads "
-                      "back unwritten. Depth is repaired, stencil is not";
+            detail += " Without VK_EXT_shader_stencil_export, the shader resolves depth only. Stencil still uses "
+                      "the faulty render pass and remains unwritten.";
         }
         return DriverBugFinding{"Depth/stencil render-pass resolve writes nothing",
                                 shaderStencilExport ? DriverBugVerdict::Fixed : DriverBugVerdict::Unfixable,
@@ -2865,14 +2793,13 @@ namespace MobileGL::MG_Util::SelfTest {
             MGLOG_I("Driver POST: E5B9G9R9 transfer probe verdict=%s: %s", WireE5TransferProbeVerdictName(verdict),
                     DescribeWireE5TransferProbe(measurement).c_str());
             if (verdict != WireE5TransferProbeVerdict::TransferReadNormalizes) return std::nullopt;
-            String detail = "vkCmdCopyImageToBuffer out of a 30x30 VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 image returns "
-                            "non-canonical shared-exponent words re-encoded (same value, different bits), while a "
-                            "compute shader reading the same image through an R32_UINT view returns every stored "
-                            "word: ";
+            String detail = "vkCmdCopyImageToBuffer changes the encoding of noncanonical E5B9G9R9 texels in a "
+                            "30x30 image without changing their values. A compute shader with an R32_UINT view "
+                            "preserves the bits. ";
             detail += DescribeWireE5TransferProbe(measurement);
-            detail += ". GL moves RGB9_E5 blocks bit-exactly (glGetTexImage with UNSIGNED_INT_5_9_9_9_REV, "
-                      "glCopyImageSubData), so Magma reads such textures through that shader into an R32_UINT "
-                      "twin and copies the twin instead (MOBILEGL_MAGMA_E5_RAW_READS=0 turns it off)";
+            detail += ". Magma copies an R32_UINT intermediate to preserve RGB9_E5 bits during packed "
+                      "glGetTexImage readbacks and glCopyImageSubData copies. "
+                      "MOBILEGL_MAGMA_E5_RAW_READS=0 disables the intermediate.";
             return DriverBugFinding{"E5B9G9R9 transfer reads canonicalize shared exponents", DriverBugVerdict::Fixed,
                                     Move(detail)};
         }
@@ -2888,12 +2815,11 @@ namespace MobileGL::MG_Util::SelfTest {
             MGLOG_I("Driver POST: slice copy probe verdict=%s: %s", WireCopySliceProbeVerdictName(verdict),
                     DescribeWireCopySliceProbe(measurement).c_str());
             if (verdict != WireCopySliceProbeVerdict::CrossFormatSlicesDropped) return std::nullopt;
-            String detail =
-                "a vkCmdCopyImage region between a 2D array and a 3D image of DIFFERENT (size-compatible) "
-                "formats moves only its first slice, while the same copy as one region per slice is exact: ";
+            String detail = "A vkCmdCopyImage region between a 2D array and a 3D image of different "
+                            "size-compatible formats copies only the first slice. One region per slice works. ";
             detail += DescribeWireCopySliceProbe(measurement);
-            detail += ". Magma splits such glCopyImageSubData calls one slice per region "
-                      "(MOBILEGL_MAGMA_SPLIT_SLICE_COPIES=0 turns it off)";
+            detail += ". Magma emits one region per slice for these glCopyImageSubData calls. "
+                      "MOBILEGL_MAGMA_SPLIT_SLICE_COPIES=0 disables this split.";
             return DriverBugFinding{"Cross-format 2D-array <-> 3D image copies drop slices", DriverBugVerdict::Fixed,
                                     Move(detail)};
         }
@@ -2909,12 +2835,11 @@ namespace MobileGL::MG_Util::SelfTest {
             MGLOG_I("Driver POST: discard state probe verdict=%s: %s", WireDiscardStateProbeVerdictName(verdict),
                     DescribeWireDiscardStateProbe(measurement).c_str());
             if (verdict != WireDiscardStateProbeVerdict::DiscardDrawDropsState) return std::nullopt;
-            String detail =
-                "a draw with a rasterizerDiscardEnable pipeline drops the dynamic viewport/scissor, so a later "
-                "draw that inherits them draws nothing, while after a rasterizing draw it does: ";
+            String detail = "A rasterizer-discard draw drops the dynamic viewport and scissor state. The next "
+                            "draw produces no fragments if it inherits that state. ";
             detail += DescribeWireDiscardStateProbe(measurement);
-            detail += ". Magma sets the dynamic state again after every discard draw "
-                      "(MOBILEGL_MAGMA_REEMIT_STATE_AFTER_DISCARD=0 turns it off)";
+            detail += ". Magma reissues viewport and scissor state after each discard draw. "
+                      "MOBILEGL_MAGMA_REEMIT_STATE_AFTER_DISCARD=0 disables state reissue.";
             return DriverBugFinding{"Rasterizer-discard draws drop dynamic viewport/scissor", DriverBugVerdict::Fixed,
                                     Move(detail)};
         }
