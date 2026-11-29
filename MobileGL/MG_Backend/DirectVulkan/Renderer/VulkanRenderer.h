@@ -1774,9 +1774,9 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         void ResolveOptionalDeviceExtensions(const Vector<VkExtensionProperties>& availableExtensions,
                                              Vector<const char*>& inOutEnabledExtensions);
         static Bool IsNecessaryDeviceExtensionSupported(VkPhysicalDevice device);
-        static Bool GetMoreCapablePhysicalDevice(VkPhysicalDevice newVkDevice, VkSurfaceKHR surface,
-                                                 const PhysicalDevice& compareWithDevice,
-                                                 PhysicalDevice& outBetterDevice, Bool requireHardware);
+        Bool GetMoreCapablePhysicalDevice(VkPhysicalDevice newVkDevice, VkSurfaceKHR surface,
+                                          const PhysicalDevice& compareWithDevice, PhysicalDevice& outBetterDevice,
+                                          Bool requireHardware);
         static constexpr const char* s_validationLayerNames[] = {"VK_LAYER_KHRONOS_validation"};
         // VK_KHR_image_format_list: lets MUTABLE_FORMAT images declare their exact view-format
         // set so the driver can keep bandwidth compression (see CreateLogicalDeviceAndQueues).
