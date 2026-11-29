@@ -471,7 +471,8 @@ namespace MobileGL::MG_ConfigLoader {
         // loads; the debug property is how a developer picks the backend for such a process
         // without rebuilding it (`adb shell setprop debug.mobilegl.backend DirectVulkan`).
         char property[PROP_VALUE_MAX] = {};
-        if (__system_property_get("debug.mobilegl.backend", property) > 0) {
+        if (!QueryEnvFlag("MOBILEGL_TEST_BACKEND_ENV_PRIORITY") &&
+            __system_property_get("debug.mobilegl.backend", property) > 0) {
             MGLOG_I("Config: debug.mobilegl.backend=%s overrides MOBILEGL_BACKEND_TYPE=%s", property,
                     backendTypeStr.c_str());
             backendTypeStr = property;

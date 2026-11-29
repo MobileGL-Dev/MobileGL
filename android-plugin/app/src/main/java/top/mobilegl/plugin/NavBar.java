@@ -10,13 +10,12 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Bottom navigation bar switching between the POST screen and the render server
- * control screen. Tabs switch by reordering the other activity to the front, so each
- * screen keeps its state while the other is open.
+ * Bottom navigation bar. Tabs reorder their activities to the front to preserve screen state.
  */
 public final class NavBar {
     public static final int TAB_POST = 0;
     public static final int TAB_SERVER = 1;
+    public static final int TAB_TEST = 2;
 
     private static final int COLOR_BAR = 0xFF1E1E1E;
     private static final int COLOR_TAB_ACTIVE = 0xFFEEEEEE;
@@ -37,6 +36,7 @@ public final class NavBar {
         bar.setBackgroundColor(COLOR_BAR);
         addTab(activity, bar, "Diagnostics", PostActivity.class, currentTab == TAB_POST);
         addTab(activity, bar, "Server", ServerControlActivity.class, currentTab == TAB_SERVER);
+        addTab(activity, bar, "Test", TestActivity.class, currentTab == TAB_TEST);
         root.addView(bar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, BAR_HEIGHT_DP)));
         return root;

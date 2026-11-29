@@ -805,6 +805,7 @@ if (ANDROID)
     list(APPEND SOURCE_FILES
         MobileGL/MG_Util/SelfTest/DriverPostJni.cpp
         MobileGL/MG_Util/SelfTest/DriverBenchJni.cpp
+        MobileGL/AndroidTestScenes.cpp
     )
     if (MOBILEGL_BUILD_DISAGGREGATED)
         # P12 (on-screen server window): the APK's MobileGLDisplayActivity - the in-process

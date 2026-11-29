@@ -1,7 +1,9 @@
 #include "trace_replay_core.hpp"
 
+#include "apitrace_exit.hpp"
 #include "spawn_spike.hpp"
 #include "trace_env_overrides.hpp"
+#include "trace_parser.hpp"
 #include "trace_replay_lease.hpp"
 
 #include <android/native_window.h>
@@ -9,6 +11,7 @@
 #include <jni.h>
 
 #include <exception>
+#include <memory>
 #include <string>
 #include <vector>
 #include <sys/stat.h>
@@ -83,6 +86,44 @@ public:
         mobilegl_trace_set_requested_size(0, 0);
     }
 };
+
+jobject MakeTestResult(JNIEnv* env, const mobilegl_trace::Result& result) {
+    jclass clazz = env->FindClass("top/mobilegl/plugin/TraceTest$Result");
+    if (clazz == nullptr) {
+        return nullptr;
+    }
+    jmethodID ctor = env->GetMethodID(clazz, "<init>", "(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    if (ctor == nullptr) {
+        return nullptr;
+    }
+    jstring message = env->NewStringUTF(result.message.c_str());
+    jstring actualPath = env->NewStringUTF(result.actualPath.c_str());
+    jstring resultPath = env->NewStringUTF(result.resultPath.c_str());
+    return env->NewObject(clazz, ctor, result.passed ? JNI_TRUE : JNI_FALSE, message, actualPath, resultPath);
+}
+
+mobilegl_trace::Result RunTestReplay(mobilegl_trace::Request& request) {
+    long long lastCall = -1;
+    long long lastFrameEnd = -1;
+    {
+        trace::Parser parser;
+        if (!parser.open(request.tracePath.c_str())) {
+            return MakeFailureResult(request, mobilegl_trace::STATUS_INVALID_ARGUMENT, "Could not open the trace");
+        }
+        while (std::unique_ptr<trace::Call> call{parser.scan_call()}) {
+            lastCall = call->no;
+            if (call->flags & trace::CALL_FLAG_END_FRAME) {
+                lastFrameEnd = call->no;
+            }
+        }
+    }
+    // Capture before the final presentation. Cleanup calls can destroy the drawable.
+    request.targetCall = lastFrameEnd >= 0 ? lastFrameEnd : lastCall;
+    if (request.targetCall < 0) {
+        return MakeFailureResult(request, mobilegl_trace::STATUS_INVALID_ARGUMENT, "The trace contains no calls");
+    }
+    return mobilegl_trace::RunTraceReplay(request);
+}
 
 } // namespace
 
@@ -214,6 +255,44 @@ Java_top_mobilegl_plugin_trace_TraceReplayActivity_nativeRunTraceReplay(JNIEnv* 
         mobilegl_trace::WriteResultJson(request, result);
     }
     return MakeResult(env, result);
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_top_mobilegl_plugin_TraceTest_nativeReplay(JNIEnv* env, jclass, jstring input, jstring output, jstring backend,
+                                               jobjectArray environment) {
+    mobilegl_trace::TraceReplayLease lease;
+    if (!lease) {
+        mobilegl_trace::Result result;
+        result.message = "Another trace replay is already running in this process";
+        return MakeTestResult(env, result);
+    }
+
+    mobilegl_trace::Request request;
+    request.tracePath = ToString(env, input);
+    request.outputDir = ToString(env, output);
+    request.backend = ToString(env, backend);
+    request.usePbuffer = true;
+    for (jsize i = 0; i < env->GetArrayLength(environment); ++i) {
+        auto entry = static_cast<jstring>(env->GetObjectArrayElement(environment, i));
+        request.envOverrides.push_back(ToString(env, entry));
+        env->DeleteLocalRef(entry);
+    }
+
+    mobilegl_trace::Result result;
+    try {
+        result = RunTestReplay(request);
+    } catch (const MobileGLRetraceExit&) {
+        result = MakeFailureResult(request, mobilegl_trace::STATUS_RETRACE_FAILED, "Could not read the trace");
+    } catch (const std::exception& failure) {
+        result = MakeFailureResult(request, mobilegl_trace::STATUS_RETRACE_FAILED, failure.what());
+    } catch (...) {
+        result = MakeFailureResult(request, mobilegl_trace::STATUS_RETRACE_FAILED, "Unexpected trace replay failure");
+    }
+    if (!mobilegl_trace::WriteResultJson(request, result) && result.passed) {
+        result.passed = false;
+        result.message = "Replay completed but the result could not be written";
+    }
+    return MakeTestResult(env, result);
 }
 
 // P0 spike A: exec the packaged MobileGLServer stub from this app process and report what
