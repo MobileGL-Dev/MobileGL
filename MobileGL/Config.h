@@ -19,6 +19,7 @@ namespace MobileGL::MG_Config {
     inline const Uint64 CacheVersion = 0;
 
     extern BackendType ActiveBackendType;
+    extern Bool AutoSelectBackend;
 
     // Tri-state override for device-specific quirks: Auto lets the detected device decide,
     // ForceOn/ForceOff bypass the detection in either direction. ForceOn only bypasses the

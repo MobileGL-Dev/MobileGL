@@ -15,6 +15,9 @@
 namespace MobileGL::MG_Backend::DirectVulkan {
     class SwapchainObject {
     public:
+        static constexpr VkImageUsageFlags RequiredImageUsage =
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
         struct SwapchainCapabilities {
             VkSurfaceCapabilitiesKHR capabilities;
             Vector<VkSurfaceFormatKHR> surfaceFormats;

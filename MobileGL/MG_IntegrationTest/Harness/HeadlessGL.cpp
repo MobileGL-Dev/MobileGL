@@ -8,6 +8,8 @@
 
 #include "HeadlessGL.h"
 
+#include <Config.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -138,11 +140,6 @@ namespace MGITest {
 #else
             return false;
 #endif
-        }
-
-        std::string EnvOr(const char* name, const char* fallback) {
-            const char* value = std::getenv(name);
-            return (value != nullptr && value[0] != '\0') ? std::string(value) : std::string(fallback);
         }
 
         // A skip reason is only useful if it says which call failed AND why, so
@@ -564,16 +561,12 @@ namespace MGITest {
         // before the pre-flight forks - the child must measure the same platform
         // the parent will use.
         EnsureHeadlessPlatform();
-        // The backend that is actually about to come up, which is what every
-        // `BackendName() == "DirectGLES"` gate in the scenarios means by the question.
-        // MG_ConfigLoader::InitBackendType defaults an unset MOBILEGL_BACKEND_TYPE to
-        // DirectGLES, so the same default belongs here; this used to report the literal
-        // "<unset>" instead. Under ctest the variable is always set by the ENVIRONMENT
-        // property, which is why that never showed - but run straight from a device
-        // shell, where nothing sets it, DirectGLES came up and every case gated on the
-        // NAME DirectGLES skipped as though it had not.
-        m_backendName = EnvOr("MOBILEGL_BACKEND_TYPE", "DirectGLES");
         m_usable = BringUp();
+        if (m_usable) {
+            m_backendName = MobileGL::MG_Config::ActiveBackendType == MobileGL::BackendType::DirectVulkan
+                                ? "DirectVulkan"
+                                : "DirectGLES";
+        }
     }
 
     bool HeadlessGL::BringUp() {

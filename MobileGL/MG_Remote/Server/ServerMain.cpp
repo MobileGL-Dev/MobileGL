@@ -478,6 +478,7 @@ namespace {
         static std::once_flag s_serverConfigured;
         std::call_once(s_serverConfigured, [] {
             MobileGL::MG_ConfigLoader::Init();
+            MobileGL::MG_Config::AutoSelectBackend = false; // The wire handshake supplies the backend.
             MobileGL::MG_Config::Transport = MobileGL::MG_Config::TransportMode::Spawn;
             MobileGL::MG_Pipe::MGPipeSetServerProcessRole(true);
         });

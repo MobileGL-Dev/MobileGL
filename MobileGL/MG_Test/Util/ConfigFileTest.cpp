@@ -88,6 +88,7 @@ namespace {
 
     TEST_F(ConfigFileTest, WithoutFilesOrEnvironmentTheBuiltInDefaultsHold) {
         Loader::Init();
+        EXPECT_TRUE(Config::AutoSelectBackend);
         EXPECT_EQ(Config::ActiveBackendType, BackendType::DirectGLES);
         EXPECT_EQ(Config::Features.FramesInFlight, 3u);
         EXPECT_EQ(Lookup("MOBILEGL_TRANSPORT"), "<unset>");
@@ -166,10 +167,12 @@ namespace {
         Loader::Init();
         EXPECT_EQ(Config::ActiveBackendType, BackendType::DirectVulkan);
         EXPECT_EQ(Lookup("MOBILEGL_BACKEND_TYPE"), "DirectVulkan");
+        EXPECT_FALSE(Config::AutoSelectBackend);
 
         ::setenv("MOBILEGL_BACKEND_TYPE", "DirectGLES", 1);
         Loader::Init();
         EXPECT_EQ(Config::ActiveBackendType, BackendType::DirectGLES);
+        EXPECT_FALSE(Config::AutoSelectBackend);
         ::unsetenv("MOBILEGL_BACKEND_TYPE");
 
         // Without the backend file, client.conf's line is the answer.

@@ -29,6 +29,7 @@ namespace MobileGL::MG_Config {
     // Zero/default-initialized at static-init time (all fields have constexpr-friendly
     // defaults), so it is safe to read even if MG_ConfigLoader::Init has not run yet.
     FeaturesTable Features;
+    Bool AutoSelectBackend = false;
 #if MOBILEGL_BUILD_DISAGGREGATED
     // Same contract, and for the same reason: MG_Backend::Init() reads Transport, and a
     // build order that put it before MG_ConfigLoader::Init() must see Monolith rather than
@@ -461,7 +462,10 @@ namespace MobileGL::MG_ConfigLoader {
 
     inline void InitBackendType() {
         String backendTypeStr;
-        QueryEnvVariable("MOBILEGL_BACKEND_TYPE", backendTypeStr, "DirectGLES");
+        constexpr const char* key = "MOBILEGL_BACKEND_TYPE";
+        const auto configured = acceptedEnvVariablesMap->find(key);
+        MG_Config::AutoSelectBackend = configured == acceptedEnvVariablesMap->end();
+        if (!MG_Config::AutoSelectBackend) backendTypeStr = configured->second;
 #if defined(__ANDROID__)
         // An Android app that hosts the library sets the environment itself, before the library
         // loads; the debug property is how a developer picks the backend for such a process
@@ -471,6 +475,7 @@ namespace MobileGL::MG_ConfigLoader {
             MGLOG_I("Config: debug.mobilegl.backend=%s overrides MOBILEGL_BACKEND_TYPE=%s", property,
                     backendTypeStr.c_str());
             backendTypeStr = property;
+            MG_Config::AutoSelectBackend = false;
         }
 #endif
 #define ENTRY(backendType)                                                                                             \
@@ -479,6 +484,10 @@ namespace MobileGL::MG_ConfigLoader {
         MGLOG_I("Config: Active backend type set to " #backendType);                                                   \
         return;                                                                                                        \
     }
+        if (MG_Config::AutoSelectBackend) {
+            MG_Config::ActiveBackendType = BackendType::DirectGLES;
+            return;
+        }
         ENTRY(DirectGLES)
         ENTRY(DirectVulkan)
         ENTRY(Unknown)

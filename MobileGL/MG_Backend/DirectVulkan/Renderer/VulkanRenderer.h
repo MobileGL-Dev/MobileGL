@@ -160,6 +160,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         VulkanRenderer(NativeWindowType window, const VulkanRendererConfig& cfg = {});
         ~VulkanRenderer();
 
+        static Bool ProbeDefaultBackend();
+
         void Initialize();
         void Shutdown();
 
@@ -1693,7 +1695,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         // must not allocate.
         Vector<VkVertexInputAttributeDescription> m_patchedAttributesScratch;
 
-        void CreateInstance();
+        Bool m_deviceProbe = false;
+        void CreateInstance(Bool windowSurface);
         VkResult SetupDebugMessenger();
         VkResult DestroyDebugMessenger();
         VkResult SetupDebugReportCallback();
@@ -1756,7 +1759,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
                                               const Vector<VkQueueFamilyProperties>& queueFamilies,
                                               Int preferredFamilyIndex = -1);
         static Vector<VkQueueFamilyProperties> GetQueueFamilyFromPhysicalDevice(VkPhysicalDevice device);
-        static Int GetQueueFamilyIndex(const Vector<VkQueueFamilyProperties>& queueFamilies, VkQueueFlagBits flag);
+        static Int GetQueueFamilyIndex(const Vector<VkQueueFamilyProperties>& queueFamilies, VkQueueFlags flags);
         static Vector<VkExtensionProperties> EnumerateInstanceExtensions();
         static Vector<VkExtensionProperties> EnumerateDeviceExtensions(VkPhysicalDevice device);
         static Bool IsExtensionSupported(const Vector<VkExtensionProperties>& availableExtensions,
@@ -1773,7 +1776,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         static Bool IsNecessaryDeviceExtensionSupported(VkPhysicalDevice device);
         static Bool GetMoreCapablePhysicalDevice(VkPhysicalDevice newVkDevice, VkSurfaceKHR surface,
                                                  const PhysicalDevice& compareWithDevice,
-                                                 PhysicalDevice& outBetterDevice);
+                                                 PhysicalDevice& outBetterDevice, Bool requireHardware);
         static constexpr const char* s_validationLayerNames[] = {"VK_LAYER_KHRONOS_validation"};
         // VK_KHR_image_format_list: lets MUTABLE_FORMAT images declare their exact view-format
         // set so the driver can keep bandwidth compression (see CreateLogicalDeviceAndQueues).

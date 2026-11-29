@@ -10,6 +10,7 @@
 #include "Config.h"
 #include <MG_Backend/BackendObjects.h>
 #include <MG_Backend/DirectVulkan/DirectVulkan.h>
+#include <MG_Backend/DirectVulkan/Renderer/VulkanRenderer.h>
 #include <MG_State/GLState/Core.h>
 #include <MG_State/EGLState/Core.h>
 #include <MG_Impl/GLImpl/Texture/ProxyTexture.h>
@@ -135,6 +136,14 @@ namespace MobileGL {
         MG_Util::Debug::InitFile();
         MGLOG_I("Initializing MobileGL...");
         MG_ConfigLoader::Init();
+        if (MG_Config::AutoSelectBackend) {
+            if (MG_Backend::DirectVulkan::VulkanRenderer::ProbeDefaultBackend()) {
+                MG_Config::ActiveBackendType = BackendType::DirectVulkan;
+                MGLOG_I("Config: automatically selected DirectVulkan");
+            } else {
+                MGLOG_I("Config: automatically selected DirectGLES");
+            }
+        }
         MGLOG_I("Config loaded");
         // Immediately after the config load and before anything can count: the MGPipe
         // boundary counters latch their enable flag here, so every counting site in the

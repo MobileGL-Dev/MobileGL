@@ -231,7 +231,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         // only once this backend is the one being brought up, so an Espryt-side bitmask cannot
         // kill a Magma run and vice versa.
         MagmaPipeValidateSubsystemConfiguration();
-        CreateInstance();
+        CreateInstance(m_window != NativeWindowType{});
         if (!CreateSurface()) throw RuntimeError("DirectVulkan: the initial surface could not be created");
         PickPhysicalDevice();
         CreateLogicalDeviceAndQueues();
@@ -445,6 +445,22 @@ namespace MobileGL::MG_Backend::DirectVulkan {
     }
 
     void VulkanRenderer::Shutdown() {
+        if (m_deviceProbe) {
+            if (m_commandPool) vkDestroyCommandPool(m_device, m_commandPool, nullptr);
+            DestroyAllocator();
+            if (m_device) vkDestroyDevice(m_device, nullptr);
+            if (m_surface) vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
+#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+            if (m_fallbackImageReader) {
+                const auto deleteReader =
+                    reinterpret_cast<void (*)(void*)>(dlsym(m_platformLibrary, "AImageReader_delete"));
+                deleteReader(m_fallbackImageReader);
+                dlclose(m_platformLibrary);
+            }
+#endif
+            if (m_instance) vkDestroyInstance(m_instance, nullptr);
+            return;
+        }
         if (m_instance == VK_NULL_HANDLE && m_device == VK_NULL_HANDLE && m_surface == VK_NULL_HANDLE) {
             return;
         }

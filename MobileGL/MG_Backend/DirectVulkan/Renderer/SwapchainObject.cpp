@@ -95,23 +95,31 @@ namespace MobileGL::MG_Backend::DirectVulkan {
                                                                                      VkSurfaceKHR surface) {
         SwapchainCapabilities swapchainCapabilities{};
 
-        VK_VERIFY(
-            vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &swapchainCapabilities.capabilities));
+        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &swapchainCapabilities.capabilities) !=
+            VK_SUCCESS)
+            return {};
 
         Uint32 formatCount = 0;
-        VK_VERIFY(vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, nullptr));
+        if (vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, nullptr) != VK_SUCCESS)
+            return {};
         if (formatCount != 0) {
             swapchainCapabilities.surfaceFormats.resize(formatCount);
-            VK_VERIFY(vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount,
-                                                           swapchainCapabilities.surfaceFormats.data()));
+            if (vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount,
+                                                     swapchainCapabilities.surfaceFormats.data()) != VK_SUCCESS)
+                return {};
+            swapchainCapabilities.surfaceFormats.resize(formatCount);
         }
 
         Uint32 presentModeCount = 0;
-        VK_VERIFY(vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr));
+        if (vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr) !=
+            VK_SUCCESS)
+            return {};
         if (presentModeCount != 0) {
             swapchainCapabilities.presentModes.resize(presentModeCount);
-            VK_VERIFY(vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount,
-                                                                swapchainCapabilities.presentModes.data()));
+            if (vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount,
+                                                          swapchainCapabilities.presentModes.data()) != VK_SUCCESS)
+                return {};
+            swapchainCapabilities.presentModes.resize(presentModeCount);
         }
 
         return swapchainCapabilities;
@@ -174,8 +182,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
                                  Uint32 graphicsQueueFamily, Uint32 presentQueueFamily, Uint32 minImageCountHint,
                                  Uint32 extraImageCount, VkExtent2D desiredExtent, Optional<Int> swapInterval) {
         const auto swapchainCapabilities = GetSwapchainCapabilities(physicalDevice, surface);
-        MOBILEGL_ASSERT(swapchainCapabilities.IsComplete(),
-                        "SwapchainObject::Create failed: incomplete swapchain capabilities");
+        if (!swapchainCapabilities.IsComplete()) throw RuntimeError("Incomplete Vulkan swapchain capabilities");
 
         MGLOG_I("Got %d surface formats:", swapchainCapabilities.surfaceFormats.size());
         for (const auto& sf : swapchainCapabilities.surfaceFormats) {
@@ -227,8 +234,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         }
 
         createInfo.imageArrayLayers = 1;
-        const VkImageUsageFlags requiredImageUsage =
-            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        const VkImageUsageFlags requiredImageUsage = RequiredImageUsage;
         MOBILEGL_ASSERT((swapchainCaps.supportedUsageFlags & requiredImageUsage) == requiredImageUsage,
                         "Swapchain does not support required usage flags (COLOR_ATTACHMENT | TRANSFER_DST). "
                         "supportedUsageFlags=0x%x",
