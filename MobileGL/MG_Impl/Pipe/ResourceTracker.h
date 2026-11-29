@@ -596,6 +596,13 @@ namespace MobileGL::MG_Pipe {
         buffer->MarkGpuWrittenInChannelOrder();
     }
 
+    inline std::optional<MGPipeLocalBufferShadow> MGPipeClientQueryLocalBufferShadow(MGPipeHandle res, SizeT width) {
+        const auto* buffer = MGPipeResourceTrackerInstance().Resolve(res);
+        if (buffer == nullptr) return std::nullopt;
+        if (buffer->GetSize() != width || buffer->IsBackendPersistentMapped()) return MGPipeLocalBufferShadow{};
+        return MGPipeLocalBufferShadow{buffer->MappedData(), buffer->HasDefinedContent()};
+    }
+
     // MONOLITH ONLY (CONTRACT-P5C §4.1): with an active transport the three reverse entries
     // of gMGPipeCallbacks are the SERVER session's producer callbacks and the client
     // consumers are invoked BY NAME from DrainEventRing - the global table is a
@@ -620,6 +627,7 @@ namespace MobileGL::MG_Pipe {
         };
         install(gMGPipeCallbacks.OnBufferWriteback, &MGPipeClientOnBufferWriteback, "OnBufferWriteback");
         install(gMGPipeCallbacks.OnGpuWritten, &MGPipeClientOnGpuWritten, "OnGpuWritten");
+        install(gMGPipeQueryLocalBufferShadow, &MGPipeClientQueryLocalBufferShadow, "QueryLocalBufferShadow");
     }
 
     // Legacy-object entry for the monolith backend. Transport consumers carry handles

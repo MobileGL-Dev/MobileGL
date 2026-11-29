@@ -215,7 +215,7 @@ namespace MobileGL::MG_Backend::DirectGLES::MultiDrawImpl {
                 return view;
             }
 
-            auto* resource = BufferImpl::EnsureBufferResourceForHandle(nullptr, res);
+            auto* resource = BufferImpl::EnsureBufferResourceForHandle(res);
             if (resource == nullptr) RefuseMissingIndexBufferRecord(entry, res, "backend resource");
             view.Id = resource->id;
             if (question == IndexBufferQuestion::DriverNameAndSize) {
@@ -266,7 +266,7 @@ namespace MobileGL::MG_Backend::DirectGLES::MultiDrawImpl {
         Uint BoundDrawIndirectBufferId() {
             const MG_Pipe::MGPipeHandle res = MG_Pipe::MGPipeApplier().VerbIndirectBuffer;
             if (MG_Pipe::MGPipeHandleIsNull(res)) return 0;
-            auto* resource = BufferImpl::EnsureBufferResourceForHandle(nullptr, res);
+            auto* resource = BufferImpl::EnsureBufferResourceForHandle(res);
             if (resource == nullptr) {
                 RefuseMissingIndirectBufferRecord("BoundDrawIndirectBufferId", res);
             }

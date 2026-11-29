@@ -2811,18 +2811,21 @@ TEST(DirectGLESBackendFramebuffer, DestructorDeletesIdAndScrubsBindingShadow) {
     }
     ASSERT_EQ(mocks.sinks.framebuffers.size(), 1u);
     EXPECT_EQ(mocks.sinks.framebuffers[0], id);
-    // ES reverts every target bound to a deleted framebuffer to 0. The shadow has to follow, or
-    // the next BindFramebufferId(0) is deduped away and the driver keeps the dead name bound.
+    // ES resets any target bound to the deleted framebuffer to 0.
     EXPECT_EQ(FramebufferImpl::CurrentFramebufferBinding(MobileGL::FramebufferTarget::Draw), 0u);
 
-    // A twin whose context died must NOT delete a name a successor context may have recycled.
-    {
-        auto backendFBO = MobileGL::MakeShared<FramebufferImpl::BackendFramebufferObject>();
-        ++g_backendContextGeneration;
-        backendFBO.reset();
-        --g_backendContextGeneration; // restore for later tests
-        EXPECT_EQ(mocks.sinks.framebuffers.size(), 1u);
-    }
+    // A successor context can reuse the same name for its own framebuffer.
+    auto& boundSerial = t_nativeContextThread.BoundSerial;
+    const auto previousSerial = boundSerial;
+    boundSerial = 1;
+    auto oldFBO = MobileGL::MakeShared<FramebufferImpl::BackendFramebufferObject>();
+    const auto reusedId = oldFBO->GetBackendFramebufferId();
+    boundSerial = 2;
+    FramebufferImpl::BindFramebufferId(GL_READ_FRAMEBUFFER, reusedId);
+    oldFBO.reset();
+    EXPECT_EQ(mocks.sinks.framebuffers.size(), 1u);
+    EXPECT_EQ(FramebufferImpl::CurrentFramebufferBinding(MobileGL::FramebufferTarget::Read), reusedId);
+    boundSerial = previousSerial;
 }
 
 TEST(DirectGLESBackendRenderbuffer, DestructorDeletesId) {

@@ -8,7 +8,7 @@
 
 #include "ManagersInternal.h"
 
-#include <MG_Impl/Pipe/ResourceTracker.h>
+#include <MG_Pipe/MGPipeCallbacks.h>
 
 namespace MobileGL::MG_Backend::DirectGLES {
     constexpr Bool PREFER_MAP_BUFFER_RANGE_FOR_BUFFER_SYNC = false;
@@ -853,7 +853,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                     if (CanTouchGLNow() &&
                         (resource->id == 0 || !resource->storageInitialized || resource->pendingRespecify ||
                          resource->contextGeneration != g_bufferContextGeneration)) {
-                        resource = EnsureBufferResourceForHandle(nullptr, res);
+                        resource = EnsureBufferResourceForHandle(res);
                     }
                     if (resource != nullptr && CanTouchGLNow() && resource->id != 0 && resource->storageInitialized &&
                         !resource->persistentMapped && !resource->pendingRespecify &&
@@ -1017,7 +1017,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             Bool Ops_H_Readback(MG_Pipe::MGPipeHandle res, const MG_Pipe::MGPReadback& record) {
                 // Check the context before ensure, which may allocate driver storage.
                 if (!CanTouchGLNow()) return false;
-                auto* resource = EnsureBufferResourceForHandle(nullptr, res);
+                auto* resource = EnsureBufferResourceForHandle(res);
                 if (!resource || resource->id == 0 || !resource->storageInitialized || resource->pendingRespecify ||
                     resource->contextGeneration != g_bufferContextGeneration) {
                     return false;
@@ -2242,24 +2242,9 @@ namespace MobileGL::MG_Backend::DirectGLES {
             return resource->syncedChangeSerial.load(std::memory_order_acquire) == record->Serial;
         }
 
-        // A split server reads its own staged bytes. A local backend can resolve a live shadow
-        // by handle to refresh an alias after the frontend reallocates it.
-        GLESBufferResource* EnsureBufferResourceForHandle(
-            const SharedPtr<MG_State::GLState::BufferObject>& bufferObject, MG_Pipe::MGPipeHandle res) {
+        GLESBufferResource* EnsureBufferResourceForHandle(MG_Pipe::MGPipeHandle res) {
             auto* resource = GetOrCreateBufferResourceForHandle(res);
             if (!resource) return nullptr;
-
-            const MG_State::GLState::BufferObject* frontend = nullptr;
-            const auto liveHostBase = [&](SizeT width) -> const Uint8* {
-                if (!MG_Config::RecordArmAliasesFrontend()) return resource->hostBytes;
-                if (!frontend) {
-                    frontend =
-                        bufferObject ? bufferObject.get() : MG_Pipe::MGPipeResourceTrackerInstance().Resolve(res);
-                }
-                if (!frontend) return resource->hostBytes;
-                if (frontend->GetSize() != width || frontend->IsBackendPersistentMapped()) return nullptr;
-                return frontend->MappedData();
-            };
 
             if (resource->contextGeneration != g_bufferContextGeneration) {
                 // A stale driver name cannot be reused in the new context. Keep any
@@ -2324,9 +2309,20 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 return resource;
             }
 
+            const auto* record = ResourceRecordOf(res);
+            const SizeT size = record != nullptr ? static_cast<SizeT>(record->Desc.Width) : 0;
+            // Refresh the borrowed monolith alias after a resize or a revoked mapping.
+            // Transport consumers use only the bytes staged by records.
+            std::optional<MG_Pipe::MGPipeLocalBufferShadow> shadow;
+            if (size != 0 && MG_Config::RecordArmAliasesFrontend() && MG_Pipe::gMGPipeQueryLocalBufferShadow) {
+                shadow = MG_Pipe::gMGPipeQueryLocalBufferShadow(res, size);
+                if (shadow) resource->hostBytes = shadow->Bytes;
+            }
+            const Uint8* const hostBase = resource->hostBytes;
+
             if (resource->id == 0) {
-                const SizeT poolSize = ResourceWidthOf(res);
-                const Uint8* const poolBytes = liveHostBase(poolSize);
+                const SizeT poolSize = size;
+                const Uint8* const poolBytes = hostBase;
                 const Bool canReuse =
                     poolSize > 0 && !resource->persistentMapped && !resource->immutableStorage && poolBytes != nullptr;
                 const Uint reused = canReuse ? AcquireFromPool(poolSize) : 0;
@@ -2371,22 +2367,18 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 }
             }
 
-            const auto* record = ResourceRecordOf(res);
-            const SizeT size = record != nullptr ? static_cast<SizeT>(record->Desc.Width) : 0;
             if (size == 0) {
                 return resource;
             }
             const Uint64 serial = record->Serial;
             const GLenum usage = MG_Util::ConvertBufferUsageToGLEnum(static_cast<BufferUsage>(record->Desc.Usage));
-            const Uint8* const hostBase = liveHostBase(size);
-            if (frontend) resource->hostBytes = hostBase;
 
             // Upload only surviving host content. Adoption drops the shadow.
             const Bool shadowHasContent =
-                frontend ? frontend->HasDefinedContent()
-                         : (record->Desc.HasDefinedContent != 0 ||
-                            (ServerStaged().CopiesIntoServerStorage() ? ServerStaged().CoveredRunCount(resource) != 0
-                                                                      : resource->contentSinceRespecify));
+                shadow ? shadow->HasDefinedContent
+                       : (record->Desc.HasDefinedContent != 0 ||
+                          (ServerStaged().CopiesIntoServerStorage() ? ServerStaged().CoveredRunCount(resource) != 0
+                                                                    : resource->contentSinceRespecify));
             const void* initialData = shadowHasContent ? hostBase : nullptr;
             const auto requireWholeStoreCoverage = [&]() {
                 if (initialData != nullptr && record->Desc.HasDefinedContent != 0) {

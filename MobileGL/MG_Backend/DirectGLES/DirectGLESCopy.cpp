@@ -35,7 +35,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 // record's handle, never the frontend binding slot or the client allocator.
                 const MG_Pipe::MGPipeHandle handle = MG_Pipe::MGPipeApplier().VerbDispatchIndirectBuffer;
                 if (!MG_Pipe::MGPipeHandleIsNull(handle)) {
-                    auto* resource = EnsureBufferResourceForHandle(nullptr, handle);
+                    auto* resource = EnsureBufferResourceForHandle(handle);
                     if (resource && resource->id != 0) {
                         BindBufferId(GL_DISPATCH_INDIRECT_BUFFER, resource->id);
                     }

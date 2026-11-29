@@ -25,12 +25,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
         //   the dedupe     a {slot, gen} compare instead of a raw address compare. An address
         //                  a successor object can reproduce is the identity hazard this whole
         //                  phase is about; a handle cannot be reproduced (Gen moves on reuse).
-        //   the ensure     EnsureBufferResourceForHandle(nullptr, Res). The frontend argument
-        //                  is only ever used for BufferObject::SyncPersistentMappedRange, which
-        //                  that function already skips under a transport (D-N), so passing
-        //                  nullptr removes a read rather than dropping work - and (nullptr, h)
-        //                  is already the live shape of the indirect-buffer ensure two hundred
-        //                  lines below.
+        //   the ensure     EnsureBufferResourceForHandle(Res) uses the same handle as the lookup.
         //
         // The IBO half lives in SyncNeccessaryBuffers beside the legacy one, for the reason it
         // always did: the index slot is not part of the configuration (D5).
@@ -70,7 +65,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                         // attribute index to re-read attrib.Buffer; here the entry already
                         // names the resource the record named, so the repair needs nothing the
                         // walk did not already have.
-                        entry.resource = EnsureBufferResourceForHandle(nullptr, entry.handle);
+                        entry.resource = EnsureBufferResourceForHandle(entry.handle);
                     }
                     memo->vboCleanEpoch = allClean ? bufferEpoch : 0;
                 }
@@ -86,7 +81,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             const Uint syncedBufferCount = ResolveDrawVertexBuffersFromRecord(
                 st, requests, MG_State::GLState::VertexArrayObject::MAX_VERTEX_ATTRIBS);
             for (Uint i = 0; i < syncedBufferCount; ++i) {
-                auto* resource = EnsureBufferResourceForHandle(nullptr, requests[i].Res);
+                auto* resource = EnsureBufferResourceForHandle(requests[i].Res);
                 if (memo) {
                     auto& entry = memo->entries[i];
                     // Explicitly cleared rather than left as whatever the previous build of
@@ -175,7 +170,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                     } else if (identityHolds && IsBufferDrawCleanByHandle(iboHandle, memo->iboResource, nullptr)) {
                         memo->iboCleanEpoch = bufferEpoch;
                     } else {
-                        auto* resource = EnsureBufferResourceForHandle(nullptr, iboHandle);
+                        auto* resource = EnsureBufferResourceForHandle(iboHandle);
                         if (memo) {
                             memo->iboHandle = iboHandle;
                             memo->iboSerial = iboSerial;
@@ -196,7 +191,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 // never read (T2). The twin's ensure is what SyncBoundBuffer's did.
                 const MG_Pipe::MGPipeHandle handle = MG_Pipe::MGPipeApplier().VerbIndirectBuffer;
                 if (!MG_Pipe::MGPipeHandleIsNull(handle)) {
-                    auto* resource = EnsureBufferResourceForHandle(nullptr, handle);
+                    auto* resource = EnsureBufferResourceForHandle(handle);
                     if (resource && resource->id != 0) {
                         BindBufferId(GL_DRAW_INDIRECT_BUFFER, resource->id);
                     }
@@ -299,7 +294,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 if (!span || i >= 4) continue;
                 const auto& range = span->Targets[i];
                 if (MG_Pipe::MGPipeHandleIsNull(range.Res) || range.Size == 0) continue;
-                auto* resource = BufferImpl::EnsureBufferResourceForHandle(nullptr, range.Res);
+                auto* resource = BufferImpl::EnsureBufferResourceForHandle(range.Res);
                 if (!resource || resource->id == 0) continue;
                 xfb.targets.push_back({nullptr, resource->id, static_cast<SizeT>(range.Offset),
                                        static_cast<SizeT>(range.Offset + range.Size), i, range.Res});
@@ -1550,7 +1545,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                                 BufferImpl::IsBufferDrawCleanByHandle(entry.Res, backendResource, nullptr)) {
                                 backendResource->drawCleanEpoch = bufferEpoch;
                             } else {
-                                backendResource = BufferImpl::EnsureBufferResourceForHandle(nullptr, entry.Res);
+                                backendResource = BufferImpl::EnsureBufferResourceForHandle(entry.Res);
                             }
                         }
                         if (backendResource && backendResource->id != 0) {

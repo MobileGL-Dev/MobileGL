@@ -1723,7 +1723,7 @@ namespace {
     }
 
     MG_Backend::DirectGLES::BufferImpl::GLESBufferResource* Ensure(MG_Pipe::MGPipeHandle res) {
-        return MG_Backend::DirectGLES::BufferImpl::EnsureBufferResourceForHandle({}, res);
+        return MG_Backend::DirectGLES::BufferImpl::EnsureBufferResourceForHandle(res);
     }
 
     MG_Backend::DirectGLES::BufferImpl::GLESBufferResource* Twin(MG_Pipe::MGPipeHandle res) {
@@ -2365,16 +2365,8 @@ TEST(StagedShadowProductionTest, ATwinSurvivingContextLossDropsItsFreedShadowBas
     fixture.TearDown();
 }
 
-// M-2 / ID-52 item 3, SHIPPED AND EXECUTED (joint report joint-v1.md 3, "Audit and its R-16
-// limit": the corrupt-staged-bytes perturbation existed only by hand). Under an active transport
-// the server's staged copy is the draw's ONLY base; the frontend object's MappedData() - which under
-// inproc is the same process's memory and always non-null - may not be read. So: a real frontend
-// BufferObject whose shadow holds pattern A, a server shadow staged with pattern B through the real
-// op table (what resource_subdata delivers), and the production ensure path given BOTH. The driver
-// store must hold B. That is the executable form of "corrupt only the staged bytes and the draw
-// shows it": B is the corruption, the upload is the draw, the mapped read-back is the picture. Red
-// once by restoring the MappedData() fallback in liveHostBase(): the store then holds A, the
-// client's bytes, and the R-2.5 audit could never reach a draw again.
+// The split server must use its staged copy even when the same process has a live
+// frontend shadow for the same handle and the monolith query is installed.
 TEST(StagedShadowProductionTest, TheEnsurePathUploadsTheServerShadowNotTheClientObjectsBytes) {
     EglServerFixture fixture;
     MGL_EGL_BRING_UP_OR_BAIL(fixture);
@@ -2388,36 +2380,39 @@ TEST(StagedShadowProductionTest, TheEnsurePathUploadsTheServerShadowNotTheClient
     ASSERT_EQ(buffer->MappedData()[0], 0xA5);
     ASSERT_TRUE(buffer->HasDefinedContent());
 
-    // Keep this object coherently mapped: Ensure's retained backend sync site must not
-    // re-enter the client producer and replace the staged 0x5B bytes with this 0xA5 map.
+    // Keep a live coherent map while the server consumes the staged copy.
     ASSERT_NE(buffer->AcquireMemoryRange({0, 64}, BufferMappingAccessBit::Write | BufferMappingAccessBit::Persistent |
                                                       BufferMappingAccessBit::Coherent),
               nullptr);
     ASSERT_TRUE(buffer->IsMapped());
 
     // The server shadow for the twin the draw will use: B, staged the way the wire delivers it.
-    const MG_Pipe::MGPipeHandle res = DeclareBuffer(BufferDesc(26, 64, true));
+    auto desc = BufferDesc(0, 64, true);
+    desc.Resource = MG_Pipe::MGPipeResourceTrackerInstance().Find(*buffer);
+    ASSERT_FALSE(MG_Pipe::MGPipeHandleIsNull(desc.Resource));
+    const MG_Pipe::MGPipeHandle res = DeclareBuffer(desc);
     StageBytes(res, 0, 64, 0x5B);
 
-    // The production ensure, WITH the frontend object (the draw-time shape), on the apply thread;
-    // then the driver's store read back through a READ map on the same thread.
     Vector<Uint8> store(64, 0);
     Bool ensured = false;
     Bool mapped = false;
-    ASSERT_EQ(OnApply([&] {
-                  ensured = MG_Backend::DirectGLES::BufferImpl::EnsureBufferResourceForHandle(buffer, res) != nullptr;
-                  auto* twin = Twin(res);
-                  if (!ensured || twin == nullptr || twin->id == 0) return;
-                  const auto& gl = MG_Backend::DirectGLES::g_GLESFuncs;
-                  gl.glBindBuffer(GL_ARRAY_BUFFER, twin->id);
-                  void* view = gl.glMapBufferRange(GL_ARRAY_BUFFER, 0, 64, GL_MAP_READ_BIT);
-                  if (view != nullptr) {
-                      std::memcpy(store.data(), view, 64);
-                      gl.glUnmapBuffer(GL_ARRAY_BUFFER);
-                      mapped = true;
-                  }
-              }),
-              MOBILEGL_OK);
+    const auto savedQuery = MG_Pipe::gMGPipeQueryLocalBufferShadow;
+    MG_Pipe::gMGPipeQueryLocalBufferShadow = &MG_Pipe::MGPipeClientQueryLocalBufferShadow;
+    const auto result = OnApply([&] {
+        ensured = Ensure(res) != nullptr;
+        auto* twin = Twin(res);
+        if (!ensured || twin == nullptr || twin->id == 0) return;
+        const auto& gl = MG_Backend::DirectGLES::g_GLESFuncs;
+        gl.glBindBuffer(GL_ARRAY_BUFFER, twin->id);
+        void* view = gl.glMapBufferRange(GL_ARRAY_BUFFER, 0, 64, GL_MAP_READ_BIT);
+        if (view != nullptr) {
+            std::memcpy(store.data(), view, 64);
+            gl.glUnmapBuffer(GL_ARRAY_BUFFER);
+            mapped = true;
+        }
+    });
+    MG_Pipe::gMGPipeQueryLocalBufferShadow = savedQuery;
+    ASSERT_EQ(result, MOBILEGL_OK);
     ASSERT_TRUE(ensured);
     ASSERT_TRUE(mapped) << "the driver store could not be mapped for reading, so the case cannot see the upload";
 
@@ -2457,10 +2452,6 @@ namespace {
     [[noreturn]] void RunTheStreamingIdiomAndExit(IdiomArm arm) {
         EglServerFixture fixture;
         if (!fixture.BringUp().empty() || !fixture.MakeCurrent()) ::_exit(8);
-        Vector<Uint8> sixteen(16, Uint8{0x77});
-        auto buffer = MakeShared<MG_State::GLState::BufferObject>(arm == IdiomArm::PoolReuse ? 33u : 32u);
-        buffer->Respecify(64, nullptr);
-        buffer->UploadSubData(DataPtr{sixteen.data(), sixteen.size()}, 0);
         Bool ok = false;
         (void)OnApply([&] {
             if (arm == IdiomArm::PoolReuse) {
@@ -2476,7 +2467,7 @@ namespace {
             const Uint32 slot = arm == IdiomArm::PoolReuse ? 30u : 28u;
             const MG_Pipe::MGPipeHandle b = DeclareBuffer(BufferDesc(slot, 64, false));
             StageBytes(b, 0, 16, 0x77);
-            auto* twin = MG_Backend::DirectGLES::BufferImpl::EnsureBufferResourceForHandle(buffer, b); // the draw
+            auto* twin = Ensure(b); // the draw
             if (twin == nullptr || twin->id == 0) return;
             const auto& gl = MG_Backend::DirectGLES::g_GLESFuncs;
             gl.glBindBuffer(GL_ARRAY_BUFFER, twin->id);

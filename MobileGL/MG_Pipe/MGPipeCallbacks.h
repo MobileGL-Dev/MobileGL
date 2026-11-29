@@ -45,6 +45,16 @@ namespace MobileGL::MG_Pipe {
     // Null-initialized: a backend that installs nothing sends nothing.
     inline MGPipeCallbacks gMGPipeCallbacks{};
 
+    struct MGPipeLocalBufferShadow {
+        const Uint8* Bytes = nullptr;
+        Bool HasDefinedContent = false;
+    };
+
+    // Monolith only. The optional is empty for an unknown handle. A known buffer can have
+    // no shadow at the requested width. The bytes are borrowed for the current buffer sync.
+    using MGPipeLocalBufferShadowQuery = std::optional<MGPipeLocalBufferShadow> (*)(MGPipeHandle, SizeT);
+    inline MGPipeLocalBufferShadowQuery gMGPipeQueryLocalBufferShadow = nullptr;
+
     // Size of the SEG_EVENT ring, which bounds one reverse-channel record. OnBufferWriteback
     // carries its bytes inline, and the ring producer always refuses a record above half its
     // capacity (Transport/Ring.h) with Fatal{EventRingOverflow}, so producers slice wide ranges

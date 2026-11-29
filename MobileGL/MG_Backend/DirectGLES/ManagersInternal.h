@@ -362,8 +362,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
 
         Uint64 ResourceSerialForHandle(MG_Pipe::MGPipeHandle res);
 
-        GLESBufferResource* EnsureBufferResourceForHandle(
-            const SharedPtr<MG_State::GLState::BufferObject>& bufferObject, MG_Pipe::MGPipeHandle res);
+        GLESBufferResource* EnsureBufferResourceForHandle(MG_Pipe::MGPipeHandle res);
 
         void BindBufferId(GLenum target, Uint id);
 

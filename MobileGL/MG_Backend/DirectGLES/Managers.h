@@ -1042,8 +1042,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // at the definition; passing null means "no live map", not "unknown".
         Bool IsBufferDrawCleanByHandle(MG_Pipe::MGPipeHandle res, const GLESBufferResource* resource,
                                        const MG_State::GLState::BufferObject* frontend);
-        GLESBufferResource* EnsureBufferResourceForHandle(
-            const SharedPtr<MG_State::GLState::BufferObject>& bufferObject, MG_Pipe::MGPipeHandle res);
+        GLESBufferResource* EnsureBufferResourceForHandle(MG_Pipe::MGPipeHandle res);
 
         // The applier's stored extent for this resource, 0 when it has no record. The one
         // thing outside BufferImpl that needs it is the fp64 narrowing, whose source extent

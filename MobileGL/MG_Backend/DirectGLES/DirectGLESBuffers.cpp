@@ -103,7 +103,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                     BindBufferBaseCached(glTarget, static_cast<GLuint>(i), 0);
                     continue;
                 }
-                auto* backendResource = EnsureBufferResourceForHandle(nullptr, entry.Res);
+                auto* backendResource = EnsureBufferResourceForHandle(entry.Res);
                 if (!backendResource || backendResource->id == 0) {
                     MGLOG_E_ONCE("No backend buffer found for %s binding point %zu (handle {%u, %u}).",
                                  MG_Util::ConvertGLEnumToString(glTarget).c_str(), i, entry.Res.Slot, entry.Res.Gen);
@@ -169,7 +169,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                     BindBufferBaseCached(GL_SHADER_STORAGE_BUFFER, static_cast<Uint>(esslBinding), 0);
                     continue;
                 }
-                auto* backendResource = EnsureBufferResourceForHandle(nullptr, entry->Res);
+                auto* backendResource = EnsureBufferResourceForHandle(entry->Res);
                 if (!backendResource || backendResource->id == 0) {
                     MGLOG_E_ONCE("No backend buffer found for atomic counter binding point %d "
                                  "(handle {%u, %u}).",

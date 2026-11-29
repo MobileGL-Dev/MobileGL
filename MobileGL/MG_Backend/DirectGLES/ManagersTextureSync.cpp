@@ -2300,15 +2300,6 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 // BufSize` name the range, so the frontend binding slot below is not read at all
                 // on the handle arm.
                 //
-                // The one thing that argument had to answer is D-A4's `frontend` parameter of
-                // EnsureBufferResourceForHandle, which existed for the emulated-persistent-map
-                // question. The E note's reading is confirmed at this head: that function's three
-                // frontend reads (Managers.cpp's MappedData / SyncPersistentMappedRange /
-                // HasDefinedContent) are all inside its MONOLITH arm - under an active transport
-                // it is client-free (kimi audit row 29) - so `nullptr` is not a hole, it is the
-                // whole of the split answer, and it is what §4.2's Buffer row already prescribes
-                // (`EnsureBufferResourceForHandle(nullptr, h)`).
-                //
                 // WHOLE-VS-RANGE likewise stops asking the buffer object for its size: the
                 // sentinel kMGPipeWholeBuffer IS "the whole store", which is the question
                 // `rangeSize == buffer->GetSize()` was spelling the long way round.
@@ -2351,7 +2342,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 Bool needsRegeneration = !m_isInitialized || (currentTextureInfo != m_prevTextureInfo);
 
                 // Need to sync texture buffer if not synced yet
-                auto* backendBufferResource = BufferImpl::EnsureBufferResourceForHandle(buffer, pushedTexBuffer);
+                auto* backendBufferResource = BufferImpl::EnsureBufferResourceForHandle(pushedTexBuffer);
                 if (!backendBufferResource || backendBufferResource->id == 0) {
                     MGLOG_E_ONCE("Failed to sync backing buffer for texture buffer with ID: %u",
                                  MGB_TEXTURE_DIAG_NAME(pushedStorage, stateTextureObject));
