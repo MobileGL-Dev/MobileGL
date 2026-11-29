@@ -50,7 +50,9 @@ public final class TestActivity extends Activity {
     private Button run;
     private Button replayTrace;
     private Switch vsync;
+    private FrameLayout previewFrame;
     private SurfaceView preview;
+    private boolean previewReady;
     private ImageView snapshot;
     private String snapshotPath;
     private static final int FRAME_WIDTH = 1280;
@@ -105,33 +107,17 @@ public final class TestActivity extends Activity {
             else if (active.isTrace()) active.cancel();
         });
         content.addView(replayTrace);
-        FrameLayout frame = new FrameLayout(this);
-        content.addView(frame);
-        preview = new SurfaceView(this) {
-            @Override
-            protected void onMeasure(int widthSpec, int heightSpec) {
-                int width = MeasureSpec.getSize(widthSpec);
-                setMeasuredDimension(width, width * FRAME_HEIGHT / FRAME_WIDTH);
-            }
-        };
-        preview.setContentDescription("Live sample surface");
-        frame.addView(preview, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        previewFrame = new FrameLayout(this);
+        content.addView(previewFrame);
+        replacePreview();
         snapshot = new ImageView(this);
         snapshot.setScaleType(ImageView.ScaleType.FIT_CENTER);
         snapshot.setBackgroundColor(0xFF121212);
         snapshot.setContentDescription("Trace snapshot");
-        frame.addView(snapshot, new FrameLayout.LayoutParams(
+        previewFrame.addView(snapshot, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         showSnapshot(state == null ? null : state.getString("snapshotPath"));
-        preview.getHolder().setFixedSize(FRAME_WIDTH, FRAME_HEIGHT);
-        preview.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) {}
-            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
-            @Override public void surfaceDestroyed(SurfaceHolder holder) {
-                if (active != null && !active.isTrace() && !active.received) active.cancel();
-            }
-        });
+;
         report = text("", 14);
         report.setTextIsSelectable(true);
         content.addView(report);
@@ -151,7 +137,42 @@ public final class TestActivity extends Activity {
         } catch (LinkageError | JSONException failure) {
             showResult("Samples unavailable: " + failure.getMessage());
         }
-        run.setEnabled(!samples.isEmpty());
+        run.setEnabled(canRunScene());
+    }
+
+    private void replacePreview() {
+        SurfaceView previous = preview;
+        previewReady = false;
+        preview = new SurfaceView(this) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = MeasureSpec.getSize(widthSpec);
+                setMeasuredDimension(width, width * FRAME_HEIGHT / FRAME_WIDTH);
+            }
+        };
+        preview.setContentDescription("Live sample surface");
+        preview.getHolder().setFixedSize(FRAME_WIDTH, FRAME_HEIGHT);
+        preview.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder holder) {}
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                if (holder != preview.getHolder()) return;
+                previewReady = holder.getSurface().isValid();
+                if (active == null) run.setEnabled(canRunScene());
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                if (holder != preview.getHolder()) return;
+                previewReady = false;
+                if (active == null) run.setEnabled(false);
+                else if (!active.isTrace() && !active.received) active.cancel();
+            }
+        });
+        if (previous != null) previewFrame.removeView(previous);
+        previewFrame.addView(preview, 0, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+    }
+
+    private boolean canRunScene() {
+        return previewReady && !samples.isEmpty();
     }
 
     @Override
@@ -195,7 +216,7 @@ public final class TestActivity extends Activity {
 
     private void startRun() {
         Surface surface = preview.getHolder().getSurface();
-        if (!surface.isValid()) {
+        if (!previewReady || !surface.isValid()) {
             showResult("Surface unavailable");
             return;
         }
@@ -225,7 +246,7 @@ public final class TestActivity extends Activity {
         vsync.setEnabled(!running);
         boolean replaying = running && active.isTrace();
         run.setText(running && !replaying ? "Cancel" : "Run");
-        run.setEnabled(replaying ? false : running || !samples.isEmpty());
+        run.setEnabled(!replaying && (running || canRunScene()));
         replayTrace.setText(replaying ? "Cancel trace replay" : "Replay trace…");
         replayTrace.setEnabled(!running || replaying);
     }
@@ -290,8 +311,9 @@ public final class TestActivity extends Activity {
         }
 
         private boolean onResult(Message message) {
-            if (message.what != TestService.RESULT || active != this || cancelled) return false;
+            if (message.what != TestService.RESULT || active != this) return false;
             received = true;
+            if (cancelled) return true;
             String json = message.getData().getString(TestService.REPORT, "");
             if (isTrace()) showTraceReport(json);
             else showResult(formatReport(name, json));
@@ -302,7 +324,11 @@ public final class TestActivity extends Activity {
         @Override
         public void onServiceDisconnected(ComponentName component) {
             if (active != this) return;
-            if (!received && !cancelled) showResult(name + "\nTest process exited");
+            if (!received) {
+                if (!cancelled) showResult(name + "\nTest process exited");
+                // An interrupted EGL producer may still own the old buffer queue.
+                if (!isTrace()) replacePreview();
+            }
             complete();
         }
 
@@ -317,6 +343,7 @@ public final class TestActivity extends Activity {
         }
 
         void cancel() {
+            if (cancelled) return;
             cancelled = true;
             showResult("Canceled");
             if (worker == null) {
@@ -327,7 +354,7 @@ public final class TestActivity extends Activity {
             try {
                 worker.send(Message.obtain(null, TestService.CANCEL));
             } catch (RemoteException ignored) {
-                complete();
+                onServiceDisconnected(null);
             }
         }
 

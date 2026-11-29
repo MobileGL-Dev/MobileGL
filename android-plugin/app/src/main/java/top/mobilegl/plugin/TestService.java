@@ -14,6 +14,8 @@ import android.os.RemoteException;
 import android.system.Os;
 import android.view.Surface;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import org.json.JSONObject;
 
 public final class TestService extends Service {
@@ -27,14 +29,17 @@ public final class TestService extends Service {
     static final String SURFACE = "surface";
     static final String VSYNC = "vsync";
     private static final long TIMEOUT_MS = 90_000;
+    private static final long CANCEL_TIMEOUT_MS = 6_000;
     static final String BACKEND_ENV_PRIORITY = "MOBILEGL_TEST_BACKEND_ENV_PRIORITY";
 
-    private static native String nativeRunSample(String sample, Surface surface, boolean vsync);
+    private static native String nativeRunSample(String sample, Surface surface, boolean vsync, AtomicBoolean canceled);
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Messenger requests = new Messenger(new Handler(Looper.getMainLooper(), this::onRequest));
+    private final AtomicBoolean canceled = new AtomicBoolean();
     private boolean started;
     private boolean finished;
+    private boolean runningTrace;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -49,7 +54,11 @@ public final class TestService extends Service {
 
     private boolean onRequest(Message message) {
         if (message.what == CANCEL) {
-            exit();
+            if (runningTrace) {
+                exit();
+            } else if (started && !finished && canceled.compareAndSet(false, true)) {
+                main.postDelayed(this::exit, CANCEL_TIMEOUT_MS);
+            }
             return true;
         }
         if (message.what != RUN || started || message.replyTo == null) return false;
@@ -57,7 +66,8 @@ public final class TestService extends Service {
         Messenger reply = message.replyTo;
         Bundle args = message.getData();
         Uri trace = args.getParcelable(TRACE_URI);
-        if (trace == null) main.postDelayed(() -> finish(reply, error("Timed out")), TIMEOUT_MS);
+        runningTrace = trace != null;
+        if (!runningTrace) main.postDelayed(() -> finish(reply, error("Timed out")), TIMEOUT_MS);
         new Thread(() -> {
             String result;
             Surface surface = args.getParcelable(SURFACE);
@@ -76,7 +86,7 @@ public final class TestService extends Service {
         return true;
     }
 
-    private static String runSample(Bundle args, Surface surface) throws Exception {
+    private String runSample(Bundle args, Surface surface) throws Exception {
         String sample = args.getString(SAMPLE);
         if (sample == null || sample.isEmpty()) throw new IllegalArgumentException("Select a sample");
         Bundle overrides = args.getBundle(ENVIRONMENT);
@@ -93,7 +103,7 @@ public final class TestService extends Service {
         }
         System.loadLibrary("MobileGL");
         if (surface == null || !surface.isValid()) throw new IllegalStateException("Surface unavailable");
-        return nativeRunSample(sample, surface, args.getBoolean(VSYNC, true));
+        return nativeRunSample(sample, surface, args.getBoolean(VSYNC, true), canceled);
     }
 
     private static String error(String detail) {

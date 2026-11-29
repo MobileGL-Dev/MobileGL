@@ -264,7 +264,16 @@ namespace {
         }
     };
 
-    std::string RunScene(const Scene& scene, ANativeWindow* window, bool vsync) {
+    struct SceneCancellation {
+        JNIEnv* env;
+        jobject flag;
+        jmethodID get;
+
+        bool Requested() const { return env->CallBooleanMethod(flag, get) == JNI_TRUE; }
+    };
+
+    std::string RunScene(const Scene& scene, ANativeWindow* window, bool vsync, const SceneCancellation& cancellation) {
+        if (cancellation.Requested()) return Error("Canceled");
         SceneWindow egl;
         egl.Open(window, vsync);
         const auto* renderer = reinterpret_cast<const char*>(Gl::GetString(GL_RENDERER));
@@ -310,13 +319,16 @@ namespace {
                 throw MobileGL::RuntimeError("eglSwapBuffers failed");
             }
         };
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < 8; ++i) {
+            if (cancellation.Requested()) return Error("Canceled");
             draw();
+        }
 
         std::vector<double> frameTimes;
         const auto sampleStart = Clock::now();
         auto end = sampleStart;
         do {
+            if (cancellation.Requested()) return Error("Canceled");
             const auto begin = end;
             draw();
             end = Clock::now();
@@ -349,10 +361,13 @@ extern "C" JNIEXPORT jstring JNICALL Java_top_mobilegl_plugin_TestActivity_nativ
     return env->NewStringUTF(catalog.c_str());
 }
 
-extern "C" JNIEXPORT jstring JNICALL Java_top_mobilegl_plugin_TestService_nativeRunSample(JNIEnv* env, jclass,
-                                                                                          jstring sample,
-                                                                                          jobject surface,
-                                                                                          jboolean vsync) {
+extern "C" JNIEXPORT jstring JNICALL Java_top_mobilegl_plugin_TestService_nativeRunSample(
+    JNIEnv* env, jclass, jstring sample, jobject surface, jboolean vsync, jobject canceled) {
+    const auto flagType = env->GetObjectClass(canceled);
+    const auto get = env->GetMethodID(flagType, "get", "()Z");
+    env->DeleteLocalRef(flagType);
+    if (!get) return nullptr;
+    const SceneCancellation cancellation{env, canceled, get};
     std::unique_ptr<ANativeWindow, decltype(&ANativeWindow_release)> window(
         surface ? ANativeWindow_fromSurface(env, surface) : nullptr, ANativeWindow_release);
     if (!window) return env->NewStringUTF("{\"error\":\"Surface unavailable\"}");
@@ -365,7 +380,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_top_mobilegl_plugin_TestService_native
     try {
         for (const auto& scene : kScenes) {
             if (selected == scene.title) {
-                result = RunScene(scene, window.get(), vsync == JNI_TRUE);
+                result = RunScene(scene, window.get(), vsync == JNI_TRUE, cancellation);
                 break;
             }
         }
