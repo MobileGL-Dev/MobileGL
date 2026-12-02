@@ -184,6 +184,8 @@ namespace MobileGL::MG_Record {
         static uintptr_t UntagAddressForTest(uintptr_t address);
         static Bool OwnershipProbeForTest(uintptr_t slotBase, uintptr_t slotEnd, uintptr_t faultAddress,
                                           SizeT* pageIndexOut);
+        // Unit tests only: whether the handler considers a fault with this si_code at all.
+        static Bool ClaimsFaultCodeForTest(int siCode);
         // Unit tests and device triage: how many SEGV_ACCERRs the handler chained away as
         // foreign, and the last one's si_addr beside the first live tracked span. Zero on a
         // healthy client - the JVM's implicit null checks do land here, so a NON-zero count

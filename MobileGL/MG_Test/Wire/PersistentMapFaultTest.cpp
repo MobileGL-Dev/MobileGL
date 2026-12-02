@@ -144,6 +144,22 @@ TEST(PersistentMapFaultOwnership, UntagAddressClearsTheTopByteAndNothingBelowIt)
     EXPECT_EQ(PersistentMapTracker::UntagAddressForTest(real), real);
 }
 
+// An Adreno 619 (SM6375) kernel reported the application's write to a page the tracker had
+// protected as SEGV_MAPERR, with si_addr on that page. The handler has to consider both kernel
+// codes, and still never a fault raised from userspace.
+TEST(PersistentMapFaultOwnership, BothKernelFaultCodesAreConsideredAndUserRaisedOnesAreNot) {
+#if defined(__linux__) || defined(__ANDROID__)
+    EXPECT_TRUE(PersistentMapTracker::ClaimsFaultCodeForTest(SEGV_ACCERR));
+    EXPECT_TRUE(PersistentMapTracker::ClaimsFaultCodeForTest(SEGV_MAPERR))
+        << "a write to a protected page reported as SEGV_MAPERR was chained, which killed the process";
+    EXPECT_FALSE(PersistentMapTracker::ClaimsFaultCodeForTest(SI_USER));
+    EXPECT_FALSE(PersistentMapTracker::ClaimsFaultCodeForTest(SI_QUEUE));
+    EXPECT_FALSE(PersistentMapTracker::ClaimsFaultCodeForTest(SI_TKILL));
+#else
+    GTEST_SKIP() << "no mprotect arm on this platform";
+#endif
+}
+
 // =====================================================================================
 // 2. A MAP HANDS BACK A RANGE THE APPLICATION CAN WRITE
 // =====================================================================================
