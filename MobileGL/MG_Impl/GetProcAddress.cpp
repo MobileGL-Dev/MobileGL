@@ -47,6 +47,10 @@ extern "C" void glGetnUniformfvEXT(GLuint program, GLint location, GLsizei bufSi
 extern "C" void glGetnUniformivKHR(GLuint program, GLint location, GLsizei bufSize, GLint* params);
 extern "C" void glGetnUniformivEXT(GLuint program, GLint location, GLsizei bufSize, GLint* params);
 extern "C" void glGetnUniformuivKHR(GLuint program, GLint location, GLsizei bufSize, GLuint* params);
+// ES 3.2 core names (Definitions.cpp) that no desktop header declares.
+extern "C" void glBlendBarrier(void);
+extern "C" void glPrimitiveBoundingBox(GLfloat minX, GLfloat minY, GLfloat minZ, GLfloat minW, GLfloat maxX,
+                                       GLfloat maxY, GLfloat maxZ, GLfloat maxW);
 
 #define GETPROC(name, var)                                                                                             \
     if (strcmp(#name, var) == 0) {                                                                                     \
@@ -511,6 +515,8 @@ namespace MobileGL::MG_Impl {
         GETPROC(glVertexAttribP4ui, name);
         GETPROC(glVertexAttribP4uiv, name);
         GETPROC(glMinSampleShading, name);
+        GETPROC(glBlendBarrier, name);
+        GETPROC(glPrimitiveBoundingBox, name);
         GETPROC(glBlendEquationi, name);
         GETPROC(glBlendEquationSeparatei, name);
         GETPROC(glBlendFunci, name);

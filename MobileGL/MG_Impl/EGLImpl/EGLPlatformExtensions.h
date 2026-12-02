@@ -25,9 +25,12 @@ namespace MobileGL::MG_Impl::EGLImpl {
     inline constexpr const char* kPlatformExtensionString =
         "EGL_EXT_client_extensions EGL_EXT_platform_base EGL_KHR_platform_base "
         "EGL_MESA_platform_surfaceless" MOBILEGL_PLATFORM_WAYLAND_EXTENSIONS;
+// eglGetProcAddress answers every core GL and EGL entry point. Loaders such as GLFW read
+// EGL_KHR_get_all_proc_addresses to decide that, and without it they resolve core GL from
+// whatever libGL.so.1 the system has instead of from this library.
 #define MOBILEGL_DISPLAY_EXTENSIONS                                                                                    \
-    "EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_platform_base "              \
-    "EGL_KHR_platform_base EGL_MESA_platform_surfaceless" MOBILEGL_PLATFORM_WAYLAND_EXTENSIONS
+    "EGL_KHR_create_context EGL_KHR_get_all_proc_addresses EGL_KHR_surfaceless_context EGL_KHR_no_config_context "     \
+    "EGL_EXT_platform_base EGL_KHR_platform_base EGL_MESA_platform_surfaceless" MOBILEGL_PLATFORM_WAYLAND_EXTENSIONS
     inline constexpr const char* kDisplayExtensionString = MOBILEGL_DISPLAY_EXTENSIONS;
     // The split client reports a lost server session through glGetGraphicsResetStatus.
     inline constexpr const char* kDisplayExtensionStringWithResetNotification =
@@ -47,6 +50,7 @@ namespace MobileGL::MG_Impl::EGLImpl {
         " EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync";
 #undef MOBILEGL_DISPLAY_EXTENSIONS
     inline constexpr const char* kClientExtensionString =
-        "EGL_EXT_client_extensions EGL_KHR_create_context EGL_EXT_platform_base "
-        "EGL_KHR_platform_base EGL_MESA_platform_surfaceless" MOBILEGL_PLATFORM_WAYLAND_EXTENSIONS;
+        "EGL_EXT_client_extensions EGL_KHR_client_get_all_proc_addresses EGL_KHR_create_context "
+        "EGL_EXT_platform_base EGL_KHR_platform_base "
+        "EGL_MESA_platform_surfaceless" MOBILEGL_PLATFORM_WAYLAND_EXTENSIONS;
 } // namespace MobileGL::MG_Impl::EGLImpl

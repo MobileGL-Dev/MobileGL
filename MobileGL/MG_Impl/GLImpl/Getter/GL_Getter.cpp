@@ -860,6 +860,12 @@ namespace MobileGL::MG_Impl::GLImpl {
         case GL_BLEND:
             *params = MG_State::pGLContext->IsCapabilityEnabled(CapabilityInput::Blend) ? GL_TRUE : GL_FALSE;
             return;
+        case GL_PRIMITIVE_BOUNDING_BOX: {
+            const auto& box = MG_State::pGLContext->GetPrimitiveBoundingBox();
+            for (SizeT i = 0; i < box.size(); ++i)
+                params[i] = box[i] != 0.0f ? GL_TRUE : GL_FALSE;
+            return;
+        }
         case GL_BLEND_COLOR: {
             const FloatVec4& blendColor = MG_State::pGLContext->GetBlendColor();
             params[0] = blendColor.x() != 0.0f ? GL_TRUE : GL_FALSE;
@@ -998,6 +1004,11 @@ namespace MobileGL::MG_Impl::GLImpl {
         }
 
         switch (pname) {
+        case GL_PRIMITIVE_BOUNDING_BOX: {
+            const auto& box = MG_State::pGLContext->GetPrimitiveBoundingBox();
+            std::copy(box.begin(), box.end(), params);
+            return;
+        }
         case GL_BLEND_COLOR: {
             const FloatVec4& blendColor = MG_State::pGLContext->GetBlendColor();
             params[0] = blendColor.x();
@@ -1552,6 +1563,13 @@ namespace MobileGL::MG_Impl::GLImpl {
             params[0] = static_cast<GLint64>(timestamp);
             return;
         }
+        case GL_PRIMITIVE_BOUNDING_BOX: {
+            // Eight components, more than the scratch array below holds.
+            const auto& box = MG_State::pGLContext->GetPrimitiveBoundingBox();
+            for (SizeT i = 0; i < box.size(); ++i)
+                params[i] = static_cast<GLint64>(std::llround(box[i]));
+            return;
+        }
         default:
             break;
         }
@@ -1598,6 +1616,13 @@ namespace MobileGL::MG_Impl::GLImpl {
             MG_State::pGLContext->RecordError(
                 ErrorCode::InvalidValue,
                 MakeUnique<GenericErrorInfo>("MG_Impl/GLImpl", __func__, "params pointer cannot be null"));
+            return;
+        }
+        if (pname == GL_PRIMITIVE_BOUNDING_BOX) {
+            // Eight components, more than the scratch array below holds.
+            const auto& box = MG_State::pGLContext->GetPrimitiveBoundingBox();
+            for (SizeT i = 0; i < box.size(); ++i)
+                params[i] = static_cast<GLdouble>(box[i]);
             return;
         }
         GLfloat floats[4] = {};
@@ -1796,6 +1821,12 @@ namespace MobileGL::MG_Impl::GLImpl {
         case GL_BLEND:
             *params = MG_State::pGLContext->IsCapabilityEnabled(CapabilityInput::Blend) ? GL_TRUE : GL_FALSE;
             return;
+        case GL_PRIMITIVE_BOUNDING_BOX: {
+            const auto& box = MG_State::pGLContext->GetPrimitiveBoundingBox();
+            for (SizeT i = 0; i < box.size(); ++i)
+                params[i] = static_cast<GLint>(std::lround(box[i]));
+            return;
+        }
         case GL_BLEND_COLOR: {
             const FloatVec4& blendColor = MG_State::pGLContext->GetBlendColor();
             params[0] = static_cast<GLint>(blendColor.x());

@@ -7,12 +7,14 @@
 // End of Source File Header
 
 #include <gtest/gtest.h>
+#include <MG_Impl/EGLImpl/EGLPlatformExtensions.h>
 #include <MG_Impl/GLImpl/Getter/GL_Getter.h>
 #include <MG_State/EGLState/Core.h>
 #include <MG_State/GLState/Core.h>
 #include <EGL/eglext.h>
 #include <future>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -632,6 +634,21 @@ TEST(EGLStateRobustness, HidesGlResetExtensionsWhenUnavailable) {
     const auto& extensions = ClientSideExtensionList(true, false, false, false, false);
     ASSERT_EQ(extensions.size(), 1u);
     EXPECT_STREQ(extensions.front(), "GL_OES_EGL_image");
+}
+
+// eglGetProcAddress answers core GL and EGL, and loaders such as GLFW only use it for core GL
+// when the extension says so; otherwise they take core GL from the system libGL.so.1.
+TEST(EGLStateExtensions, EveryListPromisesProcAddressesForCoreEntryPoints) {
+    namespace EGLImpl = MobileGL::MG_Impl::EGLImpl;
+    const auto hasToken = [](const char* list, const char* token) {
+        const std::string padded = std::string(" ") + list + " ";
+        return padded.find(std::string(" ") + token + " ") != std::string::npos;
+    };
+    EXPECT_TRUE(hasToken(EGLImpl::kClientExtensionString, "EGL_KHR_client_get_all_proc_addresses"));
+    for (const char* display : {EGLImpl::kDisplayExtensionString, EGLImpl::kDisplayExtensionStringWithResetNotification,
+                                EGLImpl::kDisplayExtensionStringWithSharedImages}) {
+        EXPECT_TRUE(hasToken(display, "EGL_KHR_get_all_proc_addresses")) << display;
+    }
 }
 
 TEST(EGLStateRobustness, RejectsResetNotificationWhenUnavailable) {

@@ -29,6 +29,7 @@
 #include <limits>
 
 #include <MG_Backend/BackendObjects.h>
+#include <MG_Impl/GetProcAddress.h>
 #include <MG_Impl/GLImpl/Drawing/GL_Drawing.h>
 #include <MG_Impl/GLImpl/Getter/GL_Getter.h>
 #include <MG_Impl/GLImpl/RenderState/GL_RenderState.h>
@@ -899,6 +900,48 @@ TEST_F(RenderStateTest, MinSampleShadingRoundTripsAndClamps) {
     EXPECT_EQ(MG_Impl::GLImpl::GetError(), GL_NO_ERROR);
 
     MG_Impl::GLImpl::MinSampleShading(0.0f);
+}
+
+// ES 3.2 core entry points that EGL_KHR_get_all_proc_addresses promises by name. The bounding box
+// is a hint, but its state is queryable: initial (-1, -1, -1, 1) to (1, 1, 1, 1).
+TEST_F(RenderStateTest, PrimitiveBoundingBoxAndBlendBarrierResolveAndKeepState) {
+    EXPECT_NE(MG_Impl::GetProcAddress("glBlendBarrier"), nullptr);
+    EXPECT_NE(MG_Impl::GetProcAddress("glPrimitiveBoundingBox"), nullptr);
+    DrainPendingGlErrors();
+
+    GLfloat box[8] = {};
+    MG_Impl::GLImpl::GetFloatv(GL_PRIMITIVE_BOUNDING_BOX, box);
+    const GLfloat initial[8] = {-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    for (int i = 0; i < 8; ++i)
+        EXPECT_FLOAT_EQ(box[i], initial[i]) << i;
+
+    MG_Impl::GLImpl::PrimitiveBoundingBox(-2.5f, 0.0f, 3.0f, 1.0f, 4.0f, 5.0f, 6.0f, 1.0f);
+    MG_Impl::GLImpl::BlendBarrier();
+    EXPECT_EQ(MG_Impl::GLImpl::GetError(), static_cast<GLenum>(GL_NO_ERROR));
+    MG_Impl::GLImpl::GetFloatv(GL_PRIMITIVE_BOUNDING_BOX, box);
+    const GLfloat expected[8] = {-2.5f, 0.0f, 3.0f, 1.0f, 4.0f, 5.0f, 6.0f, 1.0f};
+    for (int i = 0; i < 8; ++i)
+        EXPECT_FLOAT_EQ(box[i], expected[i]) << i;
+
+    // All eight components through every typed getter, including the ones that widen.
+    GLdouble asDouble[8] = {};
+    MG_Impl::GLImpl::GetDoublev(GL_PRIMITIVE_BOUNDING_BOX, asDouble);
+    GLint64 asInt64[8] = {};
+    MG_Impl::GLImpl::GetInteger64v(GL_PRIMITIVE_BOUNDING_BOX, asInt64);
+    GLint asInt[8] = {};
+    MG_Impl::GLImpl::GetIntegerv(GL_PRIMITIVE_BOUNDING_BOX, asInt);
+    GLboolean asBoolean[8] = {};
+    MG_Impl::GLImpl::GetBooleanv(GL_PRIMITIVE_BOUNDING_BOX, asBoolean);
+    const GLint rounded[8] = {-3, 0, 3, 1, 4, 5, 6, 1};
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_DOUBLE_EQ(asDouble[i], static_cast<GLdouble>(expected[i])) << i;
+        EXPECT_EQ(asInt64[i], rounded[i]) << i;
+        EXPECT_EQ(asInt[i], rounded[i]) << i;
+        EXPECT_EQ(asBoolean[i], expected[i] != 0.0f ? GL_TRUE : GL_FALSE) << i;
+    }
+    EXPECT_EQ(MG_Impl::GLImpl::GetError(), static_cast<GLenum>(GL_NO_ERROR));
+
+    MG_Impl::GLImpl::PrimitiveBoundingBox(-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
 }
 
 TEST_F(RenderStateTest, SampleShadingEnableIsStoredAndQueryable) {

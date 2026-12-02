@@ -1109,6 +1109,13 @@ namespace MobileGL::MG_Impl::GLImpl {
         MinSampleShading_State(value);
     }
 
+    void BlendBarrier() {}
+
+    void PrimitiveBoundingBox(GLfloat minX, GLfloat minY, GLfloat minZ, GLfloat minW, GLfloat maxX, GLfloat maxY,
+                              GLfloat maxZ, GLfloat maxW) {
+        MG_State::pGLContext->SetPrimitiveBoundingBox({minX, minY, minZ, minW, maxX, maxY, maxZ, maxW});
+    }
+
     void PolygonOffset(GLfloat factor, GLfloat units) {
         PolygonOffset_State(factor, units);
     }
