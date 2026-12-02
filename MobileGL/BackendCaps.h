@@ -108,6 +108,10 @@ namespace MobileGL {
             // both where the device was created with the multiview feature.
             Bool Multiview = false;
             Bool Multiview2 = false;
+            // glTexBufferRange reaches the device with its offset and size. DirectGLES: buffer
+            // textures, a range entry point, and the POST probe saw the offset honored.
+            // DirectVulkan builds every buffer view from the bound range and does not read this.
+            Bool TextureBufferRange = false;
         };
 
         // Coarse GPU vendor identity for gating device-specific quirks. Detected from the

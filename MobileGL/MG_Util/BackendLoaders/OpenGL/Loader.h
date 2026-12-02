@@ -1178,6 +1178,16 @@ namespace MobileGL {
                 ExtensionOES, // GL_OES_texture_buffer; ESSL below 320 must say GL_OES_texture_buffer
             };
             TextureBufferTier TextureBufferSupport = TextureBufferTier::None;
+            // What SelfTest::ProbeTextureBufferRange measured: whether a glTexBufferRange view
+            // starts at its offset. Only Honored lets DirectGLES advertise
+            // GL_ARB_texture_buffer_range.
+            enum class TextureBufferRangeVerdict : Uint8 {
+                NotRun = 0,    // no buffer textures or no range entry point
+                Honored,       // the view's texel 0 is the texel at its offset
+                OffsetIgnored, // the view read from the start of the buffer
+                Inconclusive,  // the whole-buffer control or the probe's setup failed
+            };
+            TextureBufferRangeVerdict TextureBufferRangeSupport = TextureBufferRangeVerdict::NotRun;
             // Which spelling of per-vertex point size a NON-VERTEX stage has, if any. In desktop
             // GL gl_PointSize is an ordinary gl_PerVertex member that any vertex-processing stage
             // may write and any program may capture by name; in ESSL it does not EXIST in a
@@ -1486,6 +1496,13 @@ namespace MobileGL {
         // so MG_Test can drive it against a fake GLES functions table.
         Bool ProbeIndirectInstanceIdIncludesBaseInstance(const MG_External::GLESCapabilities& caps,
                                                          const MG_External::GLESFunctionsTable& glesFuncs);
+        // The glTexBuffer / glTexBufferRange spelling that caps.TextureBufferSupport ships, or
+        // null: the unsuffixed names are ES 3.2 core, an EXT/OES driver exports the suffixed ones,
+        // and drivers that have both alias them.
+        MG_External::GLES::glTexBuffer_PTR SelectTexBufferEntryPoint(const MG_External::GLESCapabilities& caps,
+                                                                     const MG_External::GLESFunctionsTable& glesFuncs);
+        MG_External::GLES::glTexBufferRange_PTR SelectTexBufferRangeEntryPoint(
+            const MG_External::GLESCapabilities& caps, const MG_External::GLESFunctionsTable& glesFuncs);
     } // namespace MG_Util::BackendLoader
 } // namespace MobileGL
 #undef MOBILEGL_EXTERNAL_GLES

@@ -913,7 +913,8 @@ namespace MobileGL::MG_Backend::DirectGLES {
                                          .CullDistance = capabilities.MaxCullDistances > 0,
                                          .ClipControl = capabilities.SupportsClipControl,
                                          .Multiview = capabilities.SupportsMultiview,
-                                         .Multiview2 = capabilities.SupportsMultiview2});
+                                         .Multiview2 = capabilities.SupportsMultiview2,
+                                         .TextureBufferRange = IsBufferTextureRangeSupported()});
             // Exactly what InitCapabilities forwards into the dynamic parameters: the base
             // extension and _primitive when the driver has them, _attachment not yet.
             auto& extensions = MutableRendererInfo().RendererGLInfo.Extensions;
@@ -1664,6 +1665,11 @@ namespace MobileGL::MG_Backend::DirectGLES {
             if (features.Multiview2) {
                 extensions.push_back(E_GL_OVR_multiview2);
             }
+        }
+        // glTexBufferRange is core from 4.3, but LOD mods gate on the string. It follows the
+        // driver: a range entry point, and a range view the POST probe saw start at its offset.
+        if (features.TextureBufferRange) {
+            extensions.push_back(E_GL_ARB_texture_buffer_range);
         }
         // Minecraft 26.3 checks this prerequisite before it even considers
         // GL_ARB_multi_draw_indirect. ES 3.1 supplies both single-draw entry points; the loader

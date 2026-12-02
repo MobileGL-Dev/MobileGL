@@ -8,6 +8,7 @@
 
 #include "Loader.h"
 #include "MG_Util/SelfTest/DriverBugProbes.h"
+#include "MG_Util/SelfTest/TextureBufferRangeProbe.h"
 #include "MG_Util/Types.h"
 #include <Config.h>
 #include <cmath>
@@ -970,6 +971,38 @@ namespace MobileGL::MG_Util::BackendLoader {
         f.glDeleteProgram(program);
         while (f.glGetError() != GL_NO_ERROR) {}
         return includesBase;
+    }
+
+    MG_External::GLES::glTexBuffer_PTR SelectTexBufferEntryPoint(const MG_External::GLESCapabilities& caps,
+                                                                 const MG_External::GLESFunctionsTable& f) {
+        using Tier = MG_External::GLESCapabilities::TextureBufferTier;
+        switch (caps.TextureBufferSupport) {
+        case Tier::ExtensionEXT:
+            return f.glTexBufferEXT ? f.glTexBufferEXT : f.glTexBuffer;
+        case Tier::ExtensionOES:
+            return f.glTexBufferOES ? f.glTexBufferOES : f.glTexBuffer;
+        case Tier::CoreEs32:
+            return f.glTexBuffer;
+        case Tier::None:
+        default:
+            return nullptr;
+        }
+    }
+
+    MG_External::GLES::glTexBufferRange_PTR SelectTexBufferRangeEntryPoint(const MG_External::GLESCapabilities& caps,
+                                                                           const MG_External::GLESFunctionsTable& f) {
+        using Tier = MG_External::GLESCapabilities::TextureBufferTier;
+        switch (caps.TextureBufferSupport) {
+        case Tier::ExtensionEXT:
+            return f.glTexBufferRangeEXT ? f.glTexBufferRangeEXT : f.glTexBufferRange;
+        case Tier::ExtensionOES:
+            return f.glTexBufferRangeOES ? f.glTexBufferRangeOES : f.glTexBufferRange;
+        case Tier::CoreEs32:
+            return f.glTexBufferRange;
+        case Tier::None:
+        default:
+            return nullptr;
+        }
     }
 
     // GL 4.6 table 23.65 admits exactly four answers for GL_LAYER_PROVOKING_VERTEX and
@@ -2089,6 +2122,10 @@ namespace MobileGL::MG_Util::BackendLoader {
         caps.IndirectDrawInstanceIdIncludesBaseInstance = ProbeIndirectInstanceIdIncludesBaseInstance(caps, glesFuncs);
         MGLOG_I("    Indirect draw gl_InstanceID includes baseInstance: %s",
                 caps.IndirectDrawInstanceIdIncludesBaseInstance ? "true" : "false");
+
+        caps.TextureBufferRangeSupport = SelfTest::ProbeTextureBufferRange(caps, glesFuncs);
+        MGLOG_I("    glTexBufferRange honors its offset: %s",
+                SelfTest::TextureBufferRangeVerdictName(caps.TextureBufferRangeSupport));
 
         // ForceOn means "emit the blocks unlocated", i.e. treat the driver as NOT supporting
         // located blocks - which is why the override reads inverted here. Auto is the probe's

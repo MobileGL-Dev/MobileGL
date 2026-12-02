@@ -2589,7 +2589,8 @@ namespace MobileGL::MG_Impl::GLImpl {
                                              "The effective target of `texture` is not `GL_TEXTURE_BUFFER`."));
             return;
         }
-        if (size != TextureObjectBuffer::kWholeBuffer) {
+        // GL 4.6 core 8.9: buffer zero detaches, ignores offset and size, and resets both to zero.
+        if (buffer != 0 && size != TextureObjectBuffer::kWholeBuffer) {
             // GL 4.6 core 8.9: offset must be non-negative and aligned to
             // GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT, and size must be positive.
             if (offset < 0) {
@@ -2613,9 +2614,8 @@ namespace MobileGL::MG_Impl::GLImpl {
                                                  "offset is not a multiple of GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT."));
                 return;
             }
-            // The range has to lie inside the buffer that is being attached. Detaching (buffer
-            // zero) carries no range to check.
-            if (bufferObject && static_cast<SizeT>(offset) + size > bufferObject->GetSize()) {
+            // The range has to lie inside the buffer that is being attached.
+            if (static_cast<SizeT>(offset) + size > bufferObject->GetSize()) {
                 MG_State::pGLContext->RecordError(
                     ErrorCode::InvalidValue,
                     MakeUnique<GenericErrorInfo>("MG_Impl/GLImpl", caller,
@@ -2626,7 +2626,10 @@ namespace MobileGL::MG_Impl::GLImpl {
 
         auto* texBufferObject = static_cast<TextureObjectBuffer*>(textureObject.get());
         texBufferObject->GetBufferBindingSlot().Bind(bufferObject);
-        texBufferObject->SetBufferRange(static_cast<SizeT>(offset < 0 ? 0 : offset), size);
+        if (buffer == 0)
+            texBufferObject->SetBufferRange(0, TextureObjectBuffer::kWholeBuffer);
+        else
+            texBufferObject->SetBufferRange(static_cast<SizeT>(offset), size);
         texBufferObject->SetInternalFormat(textureInternalFormat);
     }
 

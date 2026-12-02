@@ -20,6 +20,7 @@
 #include <MG_Backend/DirectVulkan/BackendObject_DirectVulkan.h>
 #include <MG_Util/BackendLoaders/OpenGL/Loader.h>
 #include <MG_Util/SelfTest/DriverBugProbes.h>
+#include <MG_Util/SelfTest/TextureBufferRangeProbe.h>
 
 // ProbeIndirectInstanceIdIncludesBaseInstance is driven against a fake GLES driver:
 // a GLESFunctionsTable populated with captureless lambdas backed by the file-scope
@@ -1392,6 +1393,24 @@ TEST(CoreSurfaceAdvertisement, ClipControlFollowsTheBackendsRoute) {
                  MobileGL::E_GL_ARB_clip_control));
 }
 
+// DirectGLES advertises ARB_texture_buffer_range only where a driver range entry point carries
+// the sub-range; DirectVulkan always, since its buffer views are built over the bound range.
+TEST(CoreSurfaceAdvertisement, TextureBufferRangeFollowsTheBackendsRoute) {
+    const auto contains = [](const MobileGL::Vector<MobileGL::GLExtension>& extensions, MobileGL::GLExtension wanted) {
+        return std::find(extensions.begin(), extensions.end(), wanted) != extensions.end();
+    };
+    EXPECT_FALSE(
+        contains(MobileGL::MG_Backend::DirectGLES::BuildAdvertisedExtensions(false, false, false, false, false, false),
+                 MobileGL::E_GL_ARB_texture_buffer_range));
+    const MobileGL::MG_Backend::AdvertisedFeatureSupport range{.TextureBufferRange = true};
+    EXPECT_TRUE(contains(
+        MobileGL::MG_Backend::DirectGLES::BuildAdvertisedExtensions(false, false, false, false, false, false, range),
+        MobileGL::E_GL_ARB_texture_buffer_range));
+    EXPECT_TRUE(
+        contains(MobileGL::MG_Backend::DirectVulkan::BuildAdvertisedExtensions(false, false, false, false, false),
+                 MobileGL::E_GL_ARB_texture_buffer_range));
+}
+
 // GL_OVR_multiview needs the driver's string and glFramebufferTextureMultiviewOVR, and a
 // GL_MAX_VIEWS_OVR of at least the spec minimum; GL_OVR_multiview2 only counts on top of it.
 TEST(MultiviewCapabilities, NeedTheExtensionTheEntryPointAndTwoViews) {
@@ -1919,4 +1938,156 @@ TEST(SwapBuffersWithDamageResolution, PrefersExtThenKhrThenAnswersNothing) {
     g_damageQueries.clear();
     EXPECT_EQ(MG_Util::BackendLoader::ResolveSwapBuffersWithDamage(funcs), nullptr);
     EXPECT_TRUE(g_damageQueries.empty());
+}
+
+// ProbeTextureBufferRange against the same fake, extended with buffer-texture views: each
+// texture remembers the buffer and offset it was attached with, and a read returns the first two
+// words that view addresses. A driver that drops the offset reads from the start of the buffer.
+namespace {
+    struct FakeBufferTextureView {
+        GLuint buffer = 0;
+        GLintptr offset = 0;
+    };
+    struct FakeBufferTextureState {
+        bool rangeIgnoresOffset = false;
+        bool rangeRaisesError = false;
+        bool readsZeroes = false;
+        GLuint nextTexture = 1;
+        int aliveTextures = 0;
+        GLuint boundTexture = 0;
+        GLuint textureBindingBeforeProbe = 77;
+        std::map<GLuint, FakeBufferTextureView> views;
+    };
+    FakeBufferTextureState g_tbr;
+
+    MobileGL::MG_External::GLESFunctionsTable MakeBufferTextureFake(bool withRangeEntryPoint) {
+        ResetFakeDriver();
+        g_tbr = FakeBufferTextureState{};
+        auto funcs = MakeFakeGLESFunctions();
+        funcs.glGenTextures = [](GLsizei n, GLuint* textures) {
+            for (GLsizei i = 0; i < n; ++i) {
+                textures[i] = g_tbr.nextTexture++;
+                ++g_tbr.aliveTextures;
+            }
+        };
+        funcs.glDeleteTextures = [](GLsizei n, const GLuint* textures) {
+            for (GLsizei i = 0; i < n; ++i) {
+                if (textures[i] != 0) --g_tbr.aliveTextures;
+            }
+        };
+        funcs.glActiveTexture = [](GLenum) {};
+        funcs.glBindTexture = [](GLenum, GLuint texture) { g_tbr.boundTexture = texture; };
+        funcs.glGetIntegerv = [](GLenum pname, GLint* data) {
+            if (pname == GL_TEXTURE_BINDING_BUFFER) {
+                *data = static_cast<GLint>(g_tbr.textureBindingBeforeProbe);
+                return;
+            }
+            if (pname == GL_MAJOR_VERSION || pname == GL_MINOR_VERSION) *data = pname == GL_MAJOR_VERSION ? 3 : 2;
+        };
+        funcs.glTexBuffer = [](GLenum, GLenum, GLuint buffer) { g_tbr.views[g_tbr.boundTexture] = {buffer, 0}; };
+        funcs.glTexBufferRange =
+            withRangeEntryPoint
+                ? static_cast<MobileGL::MG_External::GLES::glTexBufferRange_PTR>(
+                      [](GLenum, GLenum, GLuint buffer, GLintptr offset, GLsizeiptr) {
+                          if (g_tbr.rangeRaisesError) {
+                              g_fake.pendingError = GL_INVALID_VALUE;
+                              return;
+                          }
+                          g_tbr.views[g_tbr.boundTexture] = {buffer, g_tbr.rangeIgnoresOffset ? 0 : offset};
+                      })
+                : nullptr;
+        funcs.glReadPixels = [](GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void* pixels) {
+            auto* out = static_cast<GLuint*>(pixels);
+            out[0] = out[1] = out[2] = 0;
+            out[3] = 1;
+            if (g_tbr.readsZeroes) return;
+            const auto view = g_tbr.views[g_tbr.boundTexture];
+            const auto storeIt = g_fake.bufferStores.find(view.buffer);
+            if (storeIt == g_fake.bufferStores.end()) return;
+            const auto& store = storeIt->second;
+            if (static_cast<std::size_t>(view.offset) + 2 * sizeof(GLuint) > store.size()) return;
+            std::memcpy(out, store.data() + view.offset, 2 * sizeof(GLuint));
+        };
+        return funcs;
+    }
+
+    MobileGL::MG_External::GLESCapabilities MakeBufferTextureCaps(GLint alignment) {
+        MobileGL::MG_External::GLESCapabilities caps;
+        caps.GLESVersion = {3, 2, 0};
+        caps.TextureBufferSupport = MobileGL::MG_External::GLESCapabilities::TextureBufferTier::CoreEs32;
+        caps.TextureBufferOffsetAlignment = alignment;
+        return caps;
+    }
+
+    using RangeVerdict = MobileGL::MG_External::GLESCapabilities::TextureBufferRangeVerdict;
+} // namespace
+
+TEST(TextureBufferRangeProbe, HonoringDriverIsHonoredAndEverythingIsRestored) {
+    const auto funcs = MakeBufferTextureFake(true);
+    EXPECT_EQ(MobileGL::MG_Util::SelfTest::ProbeTextureBufferRange(MakeBufferTextureCaps(16), funcs),
+              RangeVerdict::Honored);
+    EXPECT_EQ(g_tbr.boundTexture, g_tbr.textureBindingBeforeProbe);
+    EXPECT_EQ(g_tbr.aliveTextures, 0);
+    EXPECT_EQ(g_fake.alivePrograms, 0);
+    EXPECT_EQ(g_fake.aliveShaders, 0);
+    EXPECT_EQ(g_fake.aliveBuffers, 0);
+    EXPECT_EQ(g_fake.aliveFramebuffers, 0);
+    EXPECT_EQ(g_fake.aliveRenderbuffers, 0);
+    EXPECT_EQ(g_fake.pendingError, static_cast<GLenum>(GL_NO_ERROR));
+}
+
+TEST(TextureBufferRangeProbe, AnOffsetSmallerThanAWordIsRoundedUpToOne) {
+    const auto funcs = MakeBufferTextureFake(true);
+    EXPECT_EQ(MobileGL::MG_Util::SelfTest::ProbeTextureBufferRange(MakeBufferTextureCaps(1), funcs),
+              RangeVerdict::Honored);
+}
+
+TEST(TextureBufferRangeProbe, DriverDroppingTheOffsetIsReported) {
+    const auto funcs = MakeBufferTextureFake(true);
+    g_tbr.rangeIgnoresOffset = true;
+    EXPECT_EQ(MobileGL::MG_Util::SelfTest::ProbeTextureBufferRange(MakeBufferTextureCaps(16), funcs),
+              RangeVerdict::OffsetIgnored);
+    EXPECT_EQ(g_tbr.aliveTextures, 0);
+}
+
+TEST(TextureBufferRangeProbe, AFailingControlOrRangeCallIsInconclusive) {
+    auto funcs = MakeBufferTextureFake(true);
+    g_tbr.readsZeroes = true;
+    EXPECT_EQ(MobileGL::MG_Util::SelfTest::ProbeTextureBufferRange(MakeBufferTextureCaps(16), funcs),
+              RangeVerdict::Inconclusive);
+
+    funcs = MakeBufferTextureFake(true);
+    g_tbr.rangeRaisesError = true;
+    EXPECT_EQ(MobileGL::MG_Util::SelfTest::ProbeTextureBufferRange(MakeBufferTextureCaps(16), funcs),
+              RangeVerdict::Inconclusive);
+    EXPECT_EQ(g_fake.pendingError, static_cast<GLenum>(GL_NO_ERROR));
+
+    funcs = MakeBufferTextureFake(true);
+    EXPECT_EQ(MobileGL::MG_Util::SelfTest::ProbeTextureBufferRange(MakeBufferTextureCaps(1 << 20), funcs),
+              RangeVerdict::Inconclusive);
+}
+
+TEST(TextureBufferRangeProbe, MissingEntryPointOrTierDoesNotRun) {
+    auto funcs = MakeBufferTextureFake(false);
+    EXPECT_EQ(MobileGL::MG_Util::SelfTest::ProbeTextureBufferRange(MakeBufferTextureCaps(16), funcs),
+              RangeVerdict::NotRun);
+    EXPECT_EQ(g_fake.createdPrograms, 0);
+
+    funcs = MakeBufferTextureFake(true);
+    auto caps = MakeBufferTextureCaps(16);
+    caps.TextureBufferSupport = MobileGL::MG_External::GLESCapabilities::TextureBufferTier::None;
+    EXPECT_EQ(MobileGL::MG_Util::SelfTest::ProbeTextureBufferRange(caps, funcs), RangeVerdict::NotRun);
+    EXPECT_EQ(g_fake.createdPrograms, 0);
+}
+
+// Only a driver measured to drop the offset lands in the POST's Known Driver Bugs section.
+TEST(TextureBufferRangeProbe, OnlyAnIgnoredOffsetIsAKnownDriverBug) {
+    using MobileGL::MG_Util::SelfTest::DescribeTextureBufferRangeBug;
+    const auto finding = DescribeTextureBufferRangeBug(RangeVerdict::OffsetIgnored);
+    ASSERT_TRUE(finding.has_value());
+    EXPECT_EQ(finding->verdict, MobileGL::MG_Util::SelfTest::DriverBugVerdict::Unfixable);
+    EXPECT_FALSE(finding->name.empty());
+    for (const RangeVerdict verdict : {RangeVerdict::Honored, RangeVerdict::Inconclusive, RangeVerdict::NotRun}) {
+        EXPECT_FALSE(DescribeTextureBufferRangeBug(verdict).has_value());
+    }
 }

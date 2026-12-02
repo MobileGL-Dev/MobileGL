@@ -814,6 +814,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
             // Sampling the stencil aspect through DEPTH_STENCIL_TEXTURE_MODE. Core from 4.3,
             // so on a 4.0 context the string is the only way to reach it.
             E_GL_ARB_stencil_texturing,
+            // glTexBufferRange: every texel-buffer view is built over the bound offset and size.
+            E_GL_ARB_texture_buffer_range,
             // Unconditional, unlike DirectGLES: a GL texture view is a second set of VkImageViews
             // over the same VkImage with a sub-range and possibly a reinterpreted VkFormat, which
             // is core Vulkan on every device MobileGL runs on. Format-reinterpreting views need

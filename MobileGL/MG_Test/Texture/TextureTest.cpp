@@ -6708,6 +6708,52 @@ TEST_F(TextureTest, TexBufferRejectsAnInternalFormatABufferTextureCannotTake) {
     DrainPendingGlErrors();
 }
 
+// GL 4.6 core 8.9: detaching with buffer zero ignores offset and size, so a range form passes
+// even with values that would fail its checks, and resets both to zero.
+TEST_F(TextureTest, TexBufferRangeDetachIgnoresAndResetsTheRange) {
+    GLuint texture = 0;
+    MG_Impl::GLImpl::GenTextures(1, &texture);
+    MG_Impl::GLImpl::BindTexture(GL_TEXTURE_BUFFER, texture);
+    GLuint buffer = 0;
+    MG_Impl::GLImpl::GenBuffers(1, &buffer);
+    MG_Impl::GLImpl::BindBuffer(GL_TEXTURE_BUFFER, buffer);
+    MG_Impl::GLImpl::BufferData(GL_TEXTURE_BUFFER, 4096, nullptr, GL_STATIC_DRAW);
+    DrainPendingGlErrors();
+
+    GLint alignment = 0;
+    MG_Impl::GLImpl::GetIntegerv(GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT, &alignment);
+    alignment = std::max(alignment, 1);
+    ASSERT_LE(alignment, 1024);
+    MG_Impl::GLImpl::TexBufferRange(GL_TEXTURE_BUFFER, GL_R32UI, buffer, alignment, 64);
+    ASSERT_EQ(MG_Impl::GLImpl::GetError(), GL_NO_ERROR);
+    GLint offset = -1;
+    GLint size = -1;
+    MG_Impl::GLImpl::GetTexLevelParameteriv(GL_TEXTURE_BUFFER, 0, GL_TEXTURE_BUFFER_OFFSET, &offset);
+    MG_Impl::GLImpl::GetTexLevelParameteriv(GL_TEXTURE_BUFFER, 0, GL_TEXTURE_BUFFER_SIZE, &size);
+    EXPECT_EQ(offset, alignment);
+    EXPECT_EQ(size, 64);
+
+    // A negative offset and a zero size would each be GL_INVALID_VALUE with a buffer attached.
+    MG_Impl::GLImpl::TexBufferRange(GL_TEXTURE_BUFFER, GL_R32UI, 0, -1, 0);
+    EXPECT_EQ(MG_Impl::GLImpl::GetError(), GL_NO_ERROR);
+    MG_Impl::GLImpl::GetTexLevelParameteriv(GL_TEXTURE_BUFFER, 0, GL_TEXTURE_BUFFER_OFFSET, &offset);
+    MG_Impl::GLImpl::GetTexLevelParameteriv(GL_TEXTURE_BUFFER, 0, GL_TEXTURE_BUFFER_SIZE, &size);
+    EXPECT_EQ(offset, 0);
+    EXPECT_EQ(size, 0);
+    GLint binding = -1;
+    MG_Impl::GLImpl::GetTexLevelParameteriv(GL_TEXTURE_BUFFER, 0, GL_TEXTURE_BUFFER_DATA_STORE_BINDING, &binding);
+    EXPECT_EQ(binding, 0);
+
+    MG_Impl::GLImpl::TextureBufferRange(texture, GL_R32UI, 0, 3, 7);
+    EXPECT_EQ(MG_Impl::GLImpl::GetError(), GL_NO_ERROR);
+
+    MG_Impl::GLImpl::BindTexture(GL_TEXTURE_BUFFER, 0);
+    MG_Impl::GLImpl::BindBuffer(GL_TEXTURE_BUFFER, 0);
+    MG_Impl::GLImpl::DeleteBuffers(1, &buffer);
+    MG_Impl::GLImpl::DeleteTextures(1, &texture);
+    DrainPendingGlErrors();
+}
+
 // The DSA form keeps its own, DIFFERENT code for the corresponding shape: a texture that is not a
 // buffer texture is a wrong OBJECT, not a wrong token. The two must not be unified.
 TEST_F(TextureTest, TextureBufferKeepsInvalidOperationForANonBufferTexture) {

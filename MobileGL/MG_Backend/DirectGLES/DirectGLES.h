@@ -182,6 +182,9 @@ namespace MobileGL::MG_Backend::DirectGLES {
     // null entry point. False also means every shader declaring a samplerBuffer is
     // uncompilable on this driver, which the program build reports by name.
     Bool AreBufferTexturesSupported();
+    // AreBufferTexturesSupported(), a glTexBufferRange spelling to call, and a driver whose range
+    // view starts at its offset (SelfTest::ProbeTextureBufferRange).
+    Bool IsBufferTextureRangeSupported();
     // Human-readable name of the buffer-texture tier for diagnostics and the driver POST:
     // "core (ES 3.2)", "GL_EXT_texture_buffer", "GL_OES_texture_buffer" or "unsupported".
     const char* GetBufferTextureTierName();

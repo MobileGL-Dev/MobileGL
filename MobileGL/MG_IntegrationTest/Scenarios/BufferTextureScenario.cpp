@@ -33,6 +33,7 @@
 // branch on. The driver POST's "Buffer textures" row is where that verdict is stated.
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -212,6 +213,75 @@ void main() {
         EXPECT_EQ(PaintedValue(program, target.width, target.height), static_cast<int>(kUpdated))
             << "the buffer texture kept showing the old contents after glBufferSubData; the "
                "texture must track its buffer without being re-specified";
+
+        BindDefaultFramebuffer();
+        DestroyColorFbo(target);
+        glUseProgram(0);
+        glDeleteProgram(program);
+        glDeleteTextures(1, &texture);
+        glDeleteBuffers(1, &buffer);
+        glViewport(0, 0, gl.Width(), gl.Height());
+        EXPECT_EQ(FirstGLError(), 0u);
+    }
+
+    // glTexBufferRange is core from GL 4.3, so a range view has to start at its offset whether or
+    // not GL_ARB_texture_buffer_range is in the list. DirectGLES advertises the extension only when
+    // SelfTest::ProbeTextureBufferRange saw the driver honor the offset; this scenario checks the
+    // read itself and prints which way the advertisement went.
+    TEST_F(BufferTextureScenario, ARangeViewReadsFromItsOffset) {
+        if (!Ready()) return;
+        HeadlessGL& gl = Gl();
+        FirstGLError();
+
+        GLint extensionCount = 0;
+        glGetIntegerv(GL_NUM_EXTENSIONS, &extensionCount);
+        bool advertised = false;
+        for (GLint i = 0; i < extensionCount; ++i) {
+            const auto* name = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
+            if (name != nullptr && std::strcmp(name, "GL_ARB_texture_buffer_range") == 0) advertised = true;
+        }
+        std::printf("GL_ARB_texture_buffer_range advertised: %s\n", advertised ? "yes" : "no");
+        RecordProperty("ArbTextureBufferRangeAdvertised", advertised ? "yes" : "no");
+
+        GLint alignment = 1;
+        glGetIntegerv(GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT, &alignment);
+        if (alignment < 1) alignment = 1;
+        ASSERT_EQ(FirstGLError(), 0u);
+
+        // One byte per GL_R8I texel: the first texel of the buffer and the first texel of the
+        // range carry different values, so the readback says which one the view started at.
+        constexpr signed char kBufferStart = 11;
+        constexpr signed char kRangeStart = 73;
+        constexpr GLsizeiptr kRangeBytes = 16;
+        std::vector<signed char> texels(static_cast<size_t>(alignment + kRangeBytes), 0);
+        texels[0] = kBufferStart;
+        texels[static_cast<size_t>(alignment)] = kRangeStart;
+
+        std::string error;
+        const unsigned int program = CompileProgram(kVS, kFS, &error);
+        ASSERT_NE(program, 0u) << error;
+
+        GLuint buffer = 0;
+        glGenBuffers(1, &buffer);
+        glBindBuffer(GL_TEXTURE_BUFFER, buffer);
+        glBufferData(GL_TEXTURE_BUFFER, static_cast<GLsizeiptr>(texels.size()), texels.data(), GL_STATIC_DRAW);
+        GLuint texture = 0;
+        glGenTextures(1, &texture);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_BUFFER, texture);
+        glTexBufferRange(GL_TEXTURE_BUFFER, GL_R8I, buffer, alignment, kRangeBytes);
+        ASSERT_EQ(FirstGLError(), 0u) << "glTexBufferRange(GL_R8I) was refused";
+
+        ColorFbo target = MakeColorFbo(64, 64);
+        ASSERT_NE(target.fbo, 0u) << "could not create the render target";
+        BindFbo(target);
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program, "uFaces"), 0);
+
+        EXPECT_EQ(PaintedValue(program, target.width, target.height), static_cast<int>(kRangeStart))
+            << "a glTexBufferRange view at offset " << alignment << " did not start at its offset ("
+            << static_cast<int>(kBufferStart) << " means it read from the start of the buffer); "
+            << "GL_ARB_texture_buffer_range advertised: " << (advertised ? "yes" : "no");
 
         BindDefaultFramebuffer();
         DestroyColorFbo(target);
