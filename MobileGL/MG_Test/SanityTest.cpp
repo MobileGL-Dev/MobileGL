@@ -1568,6 +1568,46 @@ void main() { mgColor = vec4(float(gl_MaxCullDistances)); }
     MG_State::pGLContext = Move(previousContext);
 }
 
+// GL_ARB_shader_draw_parameters needs only OpenGL 3.1: below #version 440 its built-ins are usable
+// behind the extension's `#ifdef` probe, and still unreachable without the extension.
+TEST(ShaderCompilerSanity, ArbShaderDrawParametersIsUsableBelow440) {
+    using namespace MobileGL;
+    auto previousContext = MG_State::pGLContext.Take();
+    auto previousBackend = Move(MG_Backend::pActiveBackendObject);
+    MG_State::pGLContext = MakeUnique<MG_State::GLState::GLContext>();
+    MG_Backend::pActiveBackendObject = MakeUnique<DynamicParameterBackend>(MG_Backend::DynamicBackendParameters{});
+    const auto env = MG_Util::ShaderTranspiler::CaptureCompileEnv();
+    const auto compileVertex = [&env](const String& source) {
+        return MG_Util::ShaderTranspiler::ShaderCompiler::CompileShader({
+            .shaderType = GL_VERTEX_SHADER,
+            .sourceStr = source,
+            .env = env.get(),
+        });
+    };
+
+    for (const char* version : {"140", "330 core", "430 core"}) {
+        const String probed = String("#version ") + version + R"(
+#ifdef GL_ARB_shader_draw_parameters
+#extension GL_ARB_shader_draw_parameters : enable
+#else
+#error GL_ARB_shader_draw_parameters should be defined from 140 up
+#endif
+const int offsets[4] = int[4](0, 1, 2, 3);
+void main() { gl_Position = vec4(float(offsets[gl_BaseInstanceARB] + gl_BaseVertexARB + gl_DrawIDARB)); }
+)";
+        auto compiled = compileVertex(probed);
+        EXPECT_TRUE(compiled) << version << ": " << (compiled ? String() : compiled.error().log);
+    }
+
+    const String withoutExtension = R"(#version 330 core
+void main() { gl_Position = vec4(float(gl_BaseInstanceARB)); }
+)";
+    EXPECT_FALSE(compileVertex(withoutExtension)) << "gl_BaseInstanceARB must require GL_ARB_shader_draw_parameters";
+
+    MG_Backend::pActiveBackendObject = Move(previousBackend);
+    MG_State::pGLContext = Move(previousContext);
+}
+
 // GL_EXT_shader_integer_mix (KHR-GL4x.shader_integer_mix.*): a 3.30 shader that requires the
 // extension must see its macro and must be able to mix integer and boolean vectors under a
 // boolean selector. Both backends carry the result: SPIR-V lowers the call to OpSelect, which

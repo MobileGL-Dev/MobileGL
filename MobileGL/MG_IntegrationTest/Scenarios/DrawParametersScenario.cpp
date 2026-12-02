@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../Harness/HeadlessGL.h"
@@ -221,6 +222,39 @@ void main() {
                 Render([&] { glDrawArraysInstancedBaseInstance(GL_TRIANGLES, kLeftFirst, 2 * kHalfCount, 1, 5); });
             EXPECT_EQ(FirstGLError(), GLenum(GL_NO_ERROR));
             ExpectParams(image, 0, {0, 5, 0}, "glDrawArraysInstancedBaseInstance(baseInstance=5)");
+        }
+
+        // GL_ARB_shader_draw_parameters needs only OpenGL 3.1, so a 3.30 shader may enable it
+        // behind the usual `#ifdef` probe and read the ARB built-ins.
+        TEST_F(DrawParametersScenario, A330ShaderReadsTheArbBuiltIns) {
+            if (!Ready()) return;
+            constexpr const char* kVertex330 = R"(#version 330 core
+#ifdef GL_ARB_shader_draw_parameters
+#extension GL_ARB_shader_draw_parameters : enable
+#endif
+layout(location = 0) in vec2 aPos;
+flat out vec3 vParams;
+const int kStep[8] = int[8](0, 8, 16, 24, 32, 40, 48, 56);
+void main() {
+    vParams = (vec3(gl_BaseVertexARB * 8, kStep[gl_BaseInstanceARB], gl_DrawIDARB * 8) + 16.0) / 255.0;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+)";
+            constexpr const char* kFragment330 = R"(#version 330 core
+flat in vec3 vParams;
+out vec4 oColor;
+void main() { oColor = vec4(vParams, 1.0); }
+)";
+            std::string error;
+            GLuint program = CompileProgram(kVertex330, kFragment330, &error);
+            ASSERT_NE(program, 0u) << error;
+            // Render draws with m_program, and TearDown deletes whatever m_program holds.
+            std::swap(m_program, program);
+            glDeleteProgram(program);
+            const Image image =
+                Render([&] { glDrawArraysInstancedBaseInstance(GL_TRIANGLES, kLeftFirst, 2 * kHalfCount, 1, 5); });
+            EXPECT_EQ(FirstGLError(), GLenum(GL_NO_ERROR));
+            ExpectParams(image, 0, {0, 5, 0}, "#version 330 glDrawArraysInstancedBaseInstance(baseInstance=5)");
         }
 
         // The base instance of one draw must not survive into the next one. This is
