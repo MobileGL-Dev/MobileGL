@@ -1696,6 +1696,10 @@ namespace MobileGL::MG_State {
     // Leak-at-exit storage; see GlobalObjects.cpp.
     constinit thread_local CurrentGLContextSlot pGLContext;
 
+    GLState::GLContext* GetCurrentGLContext() {
+        return pGLContext.get();
+    }
+
     void ResetCurrentGLContext() {
         pGLContext.reset();
     }

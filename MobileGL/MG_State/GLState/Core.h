@@ -835,7 +835,8 @@ namespace MobileGL {
         };
         extern constinit thread_local CurrentGLContextSlot pGLContext;
 
-        // Keep the TLS access in the frontend when shared lifecycle code resets the current context.
+        // Shared code uses these functions so the server-only link does not reference frontend TLS.
+        GLState::GLContext* GetCurrentGLContext();
         void ResetCurrentGLContext();
 #if MOBILEGL_BUILD_DISAGGREGATED
         // True on a thread whose last EGL release let go of a context lost with an ended server
