@@ -83,11 +83,11 @@ namespace MobileGL {
             // minted it.
             MG_Impl::GLImpl::DestroyAllQueryObjects();
             MG_Backend::pActiveBackendObject.reset();
-            MG_State::pGLContext.reset();
+            MG_State::ResetCurrentGLContext();
             MG_State::pEGLContext.reset();
             MG_Impl::GLImpl::TextureImpl::pProxyTextureManager.reset();
             MG_Impl::GLImpl::FramebufferImpl::pDefaultFramebufferInfo.reset();
-            // Must run AFTER pGLContext.reset(). FinalizeProcess -> ShFinalize deletes
+            // Must run after ResetCurrentGLContext(). FinalizeProcess -> ShFinalize deletes
             // glslang's process-wide pool allocator and every cached built-in symbol table,
             // while the TShader/TProgram objects owned by the shader and program objects
             // still reference levels adopted from those tables. Finalizing first left live

@@ -1696,6 +1696,10 @@ namespace MobileGL::MG_State {
     // Leak-at-exit storage; see GlobalObjects.cpp.
     constinit thread_local CurrentGLContextSlot pGLContext;
 
+    void ResetCurrentGLContext() {
+        pGLContext.reset();
+    }
+
     // The reference that keeps the calling thread's pGLContext alive (Core.h). Registered for
     // destruction on the thread's first assignment. At thread exit it drops the reference first,
     // with the slot still naming the context - what destroying the SharedPtr this used to be did
