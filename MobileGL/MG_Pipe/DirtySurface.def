@@ -207,6 +207,8 @@
     /* reader under MG_Backend and no Coverage.def row.                        */               \
     X(BeginConditionalRender,             kNoBackendRead)                                       \
     X(EndConditionalRender,               kNoBackendRead)                                       \
+    /* The primitive bounding box is a frontend-only hint exposed through GL getters. */       \
+    X(SetPrimitiveBoundingBox,            kNoBackendRead)                                      \
     /* ---- pulled at every verb of the class, so the next verb publishes them */               \
     /* unconditionally. The transform-feedback accounting counters reach the   */               \
     /* backend through GetTransformFeedbackCapturedVertices and friends, which */               \
