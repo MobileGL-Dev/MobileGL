@@ -21,7 +21,7 @@
 //
 // Each of kDraws draws paints its own pixel of a 64x64 target and samples one of kTextures
 // textures, a different one from each of the previous draws' so neither the renderer's per-draw
-// descriptor reuse memo (four entries) nor its dynamic-offset-only rebind can let two draws share
+// descriptor reuse memo (64 entries) nor its dynamic-offset-only rebind can let two draws share
 // a set: one frame needs kDraws sets. Every pixel must hold its own draw's texture color, on both
 // backends. On DirectVulkan the cases also read the pools through GetDescriptorPoolCensus - which
 // only the desktop build can reach, since the integration harness links the static library there
@@ -55,9 +55,10 @@ namespace MGITest {
 
         constexpr int kSide = 64;
         constexpr int kDraws = kSide * kSide; // well under the 16384-draw command-buffer split budget
-        // More than the descriptor reuse memo's four entries, so the texture a draw samples is never
-        // one of the last four draws'.
-        constexpr int kTextures = 8;
+        // Far more than the descriptor reuse memo's 64 entries (16 sets of 4 ways, chosen by the
+        // descriptor content): a texture comes back only after 511 other draws, by which time the
+        // memo no longer holds the set it was last drawn with.
+        constexpr int kTextures = 512;
         // The base pool size (VulkanRenderer's kDescriptorSetsPerFrame) and the growth cap
         // (UniformManager::kMaxDescriptorPoolSets).
         constexpr std::uint64_t kBaseSets = 64;
@@ -77,9 +78,9 @@ out vec4 o_color;
 void main() { o_color = texture(uTex, vec2(0.5)); }
 )";
 
-        // Texture t's single texel; every channel differs between any two textures.
+        // Texture t's single texel; no two of the kTextures textures share a color.
         Rgba8 TextureColor(int t) {
-            return Rgba8{static_cast<std::uint8_t>(16 + 32 * t), static_cast<std::uint8_t>(240 - 32 * t),
+            return Rgba8{static_cast<std::uint8_t>(t & 0xff), static_cast<std::uint8_t>(64 + 128 * (t >> 8)),
                          static_cast<std::uint8_t>(8 + 29 * t), 255};
         }
 
