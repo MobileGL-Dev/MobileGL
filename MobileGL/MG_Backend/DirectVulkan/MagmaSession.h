@@ -104,7 +104,9 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         SessionLocal(const SessionLocal&) = delete;
         SessionLocal& operator=(const SessionLocal&) = delete;
 
-        T& Get() const { return *static_cast<T*>(Detail::SessionLocalSlot(Detail::CurrentMagmaSession(), m_index)); }
+        T& Get() const { return Get(Detail::CurrentMagmaSession()); }
+        // For a caller reading several SessionLocals: resolve the session once and pass it in.
+        T& Get(MagmaSession& session) const { return *static_cast<T*>(Detail::SessionLocalSlot(session, m_index)); }
         T& operator*() const { return Get(); }
         T* operator->() const { return &Get(); }
 

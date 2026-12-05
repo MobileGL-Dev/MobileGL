@@ -133,7 +133,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
     }
 
     ActiveRenderPassInfo* VkRenderPassManager::GetActiveRenderPass() {
-        return s_hasActiveRenderPass.Get() ? &s_activeRenderPass.Get() : nullptr;
+        MagmaSession& session = Detail::CurrentMagmaSession();
+        return s_hasActiveRenderPass.Get(session) ? &s_activeRenderPass.Get(session) : nullptr;
     }
     namespace {
         std::atomic<Uint64> g_wireImageWriteEpoch{1};
