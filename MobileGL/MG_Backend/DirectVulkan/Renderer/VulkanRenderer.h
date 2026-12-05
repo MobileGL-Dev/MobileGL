@@ -453,6 +453,9 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         // (size or orientation). This - not a VK_SUBOPTIMAL_KHR result - is what decides a
         // rebuild, so a surface the driver merely considers suboptimal cannot thrash.
         Bool SwapchainIsOutOfDate();
+        // SwapchainIsOutOfDate for the per-frame poll after a present, at most once per
+        // kSurfacePollInterval: on X11 the capabilities query is a server round trip.
+        Bool SwapchainIsOutOfDatePolled();
         // Returns false when the surface is zero-area (minimized/hidden window):
         // no new swapchain is installed and presentation must stay suspended.
         Bool RecreateSwapchain();
@@ -1141,6 +1144,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         // The m_config.SwapInterval the live swapchain was built for; Present compares the two.
         Optional<Int> m_swapchainSwapInterval;
         Bool m_swapchainResizeRequested = false;
+        static constexpr std::chrono::milliseconds kSurfacePollInterval{50};
+        std::chrono::steady_clock::time_point m_lastSurfacePoll{};
         // Presentation is suspended while the window is zero-area (minimized): the
         // swapchain is unusable/out of date, so Present drops frames instead of
         // submitting on a signaled fence / presenting never-acquired images.

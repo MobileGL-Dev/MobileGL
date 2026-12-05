@@ -214,7 +214,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         // acquire. This is what makes a launcher-side resolution change take effect: shrinking
         // the window's buffer (SurfaceHolder.setFixedSize) moves currentExtent, the swapchain
         // follows, and the compositor scales the smaller image up to the view for free.
-        if (!m_swapchainResizeRequested && SwapchainIsOutOfDate()) {
+        if (!m_swapchainResizeRequested && SwapchainIsOutOfDatePolled()) {
             m_swapchainResizeRequested = true;
         }
         // A new eglSwapInterval lands here too, between frames: this one is on screen and the
@@ -427,6 +427,15 @@ namespace MobileGL::MG_Backend::DirectVulkan {
                 surfaceCaps.currentExtent.width, surfaceCaps.currentExtent.height,
                 static_cast<Uint32>(surfaceCaps.currentTransform));
         return true;
+    }
+
+    // A size change no driver reports is picked up within kSurfacePollInterval, a few frames;
+    // a present or acquire that comes back suboptimal still asks SwapchainIsOutOfDate at once.
+    Bool VulkanRenderer::SwapchainIsOutOfDatePolled() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - m_lastSurfacePoll < kSurfacePollInterval) return false;
+        m_lastSurfacePoll = now;
+        return SwapchainIsOutOfDate();
     }
 
     void VulkanRenderer::RequestSwapchainResize(Uint32 width, Uint32 height) {
