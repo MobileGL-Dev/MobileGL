@@ -752,6 +752,11 @@ namespace MobileGL::MG_Pipe {
         BindingSlot<BufferObject>* m_bufferBindingSlot[kBufferTargetCount]{};
         BindingSlotRange1D<BufferObject>* m_bufferBindingPointBase[kBufferTargetCount]{};
         BindingSlot<FramebufferObject>* m_framebufferBindingSlot[kFramebufferTargetCount]{};
+        // The context the three address tables above were taken from: they point into that
+        // context's fixed binding storage, so they change only when the context does.
+        const void* m_bufferBindingSlotContext = nullptr;
+        const void* m_bufferBindingPointContext = nullptr;
+        const void* m_framebufferBindingSlotContext = nullptr;
         ImageTextureBinding* m_imageTextureBindingBase = nullptr;
         SharedPtr<ProgramObject> m_programForDispatch;
         SharedPtr<ProgramObject> m_programForDraw;

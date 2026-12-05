@@ -149,16 +149,20 @@ namespace MobileGL::MG_Pipe {
                 // FillPoints.def row can copy - and a read of it is the poison Fatal in the
                 // accessor. No backend reads it today (every slot read is DrawIndirect,
                 // DispatchIndirect, Parameter or PixelPack).
+                if (dst.m_bufferBindingSlotContext == &ctx) break;
                 for (const auto target : GlobalBufferTargets) {
                     dst.m_bufferBindingSlot[static_cast<SizeT>(target)] = &ctx.GetBufferBindingSlot(target);
                 }
+                dst.m_bufferBindingSlotContext = &ctx;
                 break;
             case F::GetBufferBindingPoint:
                 // The live storage is Array<Array<BindingSlotRange1D, BufferBindingPointCount>, N>
                 // (BufferState.h), so the address of point 0 is the base of that target's row.
+                if (dst.m_bufferBindingPointContext == &ctx) break;
                 for (const auto target : BufferBindPointTargets) {
                     dst.m_bufferBindingPointBase[static_cast<SizeT>(target)] = &ctx.GetBufferBindingPoint(target, 0);
                 }
+                dst.m_bufferBindingPointContext = &ctx;
                 break;
             case F::GetTouchedBufferBindingPointCount:
                 for (const auto target : BufferBindPointTargets) {
@@ -203,10 +207,12 @@ namespace MobileGL::MG_Pipe {
                 }
                 break;
             case F::GetFramebufferBindingSlot:
+                if (dst.m_framebufferBindingSlotContext == &ctx) break;
                 for (SizeT i = 0; i < PipeInputs::kFramebufferTargetCount; ++i) {
                     dst.m_framebufferBindingSlot[i] =
                         &ctx.GetFramebufferBindingSlot(static_cast<PipeInputs::FramebufferTarget>(i));
                 }
+                dst.m_framebufferBindingSlotContext = &ctx;
                 break;
             case F::GetImageTextureBinding:
                 // Array<ImageTextureBinding, MAX_TEXTURE_IMAGE_UNITS> (TextureState.h): unit 0's
