@@ -821,8 +821,10 @@ namespace MobileGL::MG_Backend::DirectVulkan {
                 ? 0
                 : ResolveFallbackPipelineStateHash(renderStateVersion, renderPassEntry.colorAttachmentCount,
                                                    renderPassEntry.sampleCount);
-        for (Uint32 i = 0; i < m_pipelineMemoCount; ++i) {
-            const PipelineMemoEntry& entry = m_pipelineMemo[i];
+        const Uint32 memoSet = PipelineMemoSet(programObj.hash, vertexLayoutHash, mode);
+        PipelineMemoEntry* const memoWays = &m_pipelineMemo[memoSet * kPipelineMemoWays];
+        for (Uint32 way = 0; way < kPipelineMemoWays; ++way) {
+            const PipelineMemoEntry& entry = memoWays[way];
             if (entry.pipeline != VK_NULL_HANDLE && entry.mode == mode && entry.programHash == programObj.hash &&
                 entry.vertexInputHash == vertexLayoutHash && entry.renderPassHash == renderPassHash &&
                 entry.wireRenderPassCompatibilityId == wireRenderPassCompatibilityId &&
@@ -1382,7 +1384,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
 #endif
         VkPipeline pipeline = m_pipelineFactory->GetOrCreatePipeline(payload);
         if (pipeline != VK_NULL_HANDLE) {
-            PipelineMemoEntry& entry = m_pipelineMemo[m_pipelineMemoNext];
+            Uint8& next = m_pipelineMemoNext[memoSet];
+            PipelineMemoEntry& entry = memoWays[next];
             entry.mode = mode;
             entry.programHash = programObj.hash;
             entry.vertexInputHash = vertexLayoutHash;
@@ -1395,8 +1398,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
             entry.fullCoverageSampleMask = fullCoverageSampleMask;
             entry.transformFlags = transformFlags;
             entry.pipeline = pipeline;
-            m_pipelineMemoNext = (m_pipelineMemoNext + 1) % kPipelineMemoSize;
-            m_pipelineMemoCount = std::min(m_pipelineMemoCount + 1, kPipelineMemoSize);
+            next = static_cast<Uint8>((next + 1) % kPipelineMemoWays);
         }
         return pipeline;
     }
