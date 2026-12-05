@@ -1186,6 +1186,44 @@ namespace MobileGL::MG_Util::PixelStoreProcessor {
         return outputPixels;
     }
 
+    Bool UnpackRows(const void* inputPixels, const PixelStoreParameters& params,
+                    TextureInternalFormat targetInternalFormat, TextureInputFormat textureInputFormat,
+                    TexturePixelDataType inputDataType, IntVec3 dimension, SizeT rowBytes, UnpackedRows& rows) {
+        if (dimension.x() <= 0 || dimension.y() <= 0 || dimension.z() <= 0) return false;
+        // Verbatim exactly when ProcessTexturePixelsDataUnpack takes none of its rewriting branches.
+        const Bool packedDepthStencilInternal = targetInternalFormat == TextureInternalFormat::Depth24Stencil8 ||
+                                                targetInternalFormat == TextureInternalFormat::DepthStencil ||
+                                                targetInternalFormat == TextureInternalFormat::Depth32FStencil8;
+        UnpackConversionSpec conversion{};
+        const Bool isByteType =
+            inputDataType == TexturePixelDataType::UnsignedByte || inputDataType == TexturePixelDataType::Byte;
+        const SizeT pixelSize = MG_Util::GetInputBytesPerPixel(textureInputFormat, inputDataType);
+        const Bool verbatim =
+            !(packedDepthStencilInternal && textureInputFormat == TextureInputFormat::DepthComponent) &&
+            !GetUnpackConversionSpec(targetInternalFormat, textureInputFormat, inputDataType, conversion) &&
+            !(params.SwapBytes && !isByteType) && pixelSize != 0 &&
+            static_cast<SizeT>(dimension.x()) * pixelSize == rowBytes;
+        if (verbatim) {
+            const Int effectiveWidth = params.RowLength > 0 ? params.RowLength : dimension.x();
+            const Int effectiveHeight = params.ImageHeight > 0 ? params.ImageHeight : dimension.y();
+            rows.RowStride = CalculateRowStride(effectiveWidth, pixelSize, params.Alignment);
+            rows.ImageStride = static_cast<SizeT>(effectiveHeight) * rows.RowStride;
+            rows.Rows = static_cast<const Uint8*>(inputPixels) +
+                        static_cast<SizeT>(params.SkipImages) * rows.ImageStride +
+                        static_cast<SizeT>(params.SkipRows) * rows.RowStride +
+                        static_cast<SizeT>(params.SkipPixels) * pixelSize;
+            return true;
+        }
+        SizeT size = 0;
+        rows.Owned = ProcessTexturePixelsDataUnpack(inputPixels, params, targetInternalFormat, textureInputFormat,
+                                                    inputDataType, dimension, false, size);
+        if (rows.Owned == nullptr || size == 0) return false;
+        rows.Rows = static_cast<const Uint8*>(rows.Owned);
+        rows.RowStride = rowBytes;
+        rows.ImageStride = static_cast<SizeT>(dimension.y()) * rowBytes;
+        return true;
+    }
+
     Bool ConvertOnePixelToInternal(TextureInternalFormat targetInternalFormat, TextureInputFormat textureInputFormat,
                                    TexturePixelDataType inputDataType, const void* inputPixel,
                                    Vector<Uint8>& outputPixel) {
