@@ -1428,11 +1428,8 @@ namespace MobileGL::MG_Impl::GLImpl {
 
         SharedPtr<MG_State::GLState::BufferObject> bufferObject;
         if (buffer != 0) {
-            Bool doesBufferObjectCreated = MG_State::pGLContext->ValidateBufferObject(buffer);
-            if (!doesBufferObjectCreated) {
-                MG_State::pGLContext->CreateBufferObject(buffer);
-            }
-            bufferObject = MG_State::pGLContext->GetBufferObject(buffer);
+            // One find-or-create lookup: binding a generated name with no object yet creates it.
+            bufferObject = MG_State::pGLContext->CreateBufferObject(buffer);
         }
 
         auto& bindingSlot = GetBufferBindingSlot(bufferTarget);
@@ -1497,11 +1494,8 @@ namespace MobileGL::MG_Impl::GLImpl {
 
         if (!BufferImpl::ValidateBufferName(buffer, true)) return;
 
-        Bool doesBufferObjectCreated = MG_State::pGLContext->ValidateBufferObject(buffer);
-        if (!doesBufferObjectCreated) {
-            MG_State::pGLContext->CreateBufferObject(buffer);
-        }
-        bufferObject = MG_State::pGLContext->GetBufferObject(buffer);
+        // One find-or-create lookup: binding a generated name with no object yet creates it.
+        bufferObject = MG_State::pGLContext->CreateBufferObject(buffer);
 
         point.Bind(bufferObject);
         if (bufferObject) {
@@ -1625,11 +1619,8 @@ namespace MobileGL::MG_Impl::GLImpl {
 
         if (!BufferImpl::ValidateBufferName(buffer, true)) return;
 
-        Bool doesBufferObjectCreated = MG_State::pGLContext->ValidateBufferObject(buffer);
-        if (!doesBufferObjectCreated) {
-            MG_State::pGLContext->CreateBufferObject(buffer);
-        }
-        bufferObject = MG_State::pGLContext->GetBufferObject(buffer);
+        // One find-or-create lookup: binding a generated name with no object yet creates it.
+        bufferObject = MG_State::pGLContext->CreateBufferObject(buffer);
 
         point.Bind(bufferObject);
         if (bufferObject) {
