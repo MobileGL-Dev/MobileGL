@@ -199,10 +199,16 @@ namespace MobileGL {
         BindingSlot() : m_target((TargetEnum)0) {}
         explicit BindingSlot(TargetEnum target) : m_target(target) {}
         // Reports whether the binding actually changed, so callers can keep change-driven
-        // bookkeeping (e.g. the texture bind generation) quiet on redundant re-binds.
-        Bool Bind(SharedPtr<ObjectType> object) {
+        // bookkeeping (e.g. the texture bind generation) quiet on redundant re-binds. Taken by
+        // reference: a redundant re-bind then touches no reference count at all.
+        Bool Bind(const SharedPtr<ObjectType>& object) {
             if (m_boundObject == object) return false;
-
+            m_boundObject = object;
+            ++m_version;
+            return true;
+        }
+        Bool Bind(SharedPtr<ObjectType>&& object) {
+            if (m_boundObject == object) return false;
             m_boundObject = Move(object);
             ++m_version;
             return true;
