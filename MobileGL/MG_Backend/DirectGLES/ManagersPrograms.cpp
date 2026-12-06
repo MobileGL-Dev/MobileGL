@@ -2771,14 +2771,15 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 // Present only for the samplers EmulateTextureLodBias actually rewrote; the
                 // pass names it after the sampler, which SPIRV-Cross preserves verbatim.
                 binding.lodBiasLocation = g_GLESFuncs.glGetUniformLocation(
-                    m_backendProgramId, (String(LOD_BIAS_UNIFORM_PREFIX) + elementName).c_str());
+                    m_backendProgramId, SamplerCompanionUniformName(LOD_BIAS_UNIFORM_PREFIX, elementName).c_str());
                 binding.lastAssignedLodBias = 0.0f;
                 // Present only for the unsigned multisample samplers ClampUnsignedMultisampleFetches
                 // rewrote, named the same way.
                 if (uniformType == GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE ||
                     uniformType == GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE_ARRAY) {
                     binding.msSampleMaxLocation = g_GLESFuncs.glGetUniformLocation(
-                        m_backendProgramId, (String(MS_SAMPLE_MAX_UNIFORM_PREFIX) + elementName).c_str());
+                        m_backendProgramId,
+                        SamplerCompanionUniformName(MS_SAMPLE_MAX_UNIFORM_PREFIX, elementName).c_str());
                 }
                 binding.lastAssignedMsSampleMax = 0;
                 m_samplerUniformBindings.push_back(binding);

@@ -532,6 +532,11 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // last real sample index into the shader (see ClampUnsignedMultisampleFetches); the
         // suffix is the sampler's own name.
         constexpr const char* MS_SAMPLE_MAX_UNIFORM_PREFIX = "mg_msSampleMax_";
+        // A per-sampler uniform's name: `prefix` (one of the two above) and the sampler's own name.
+        // A sampler name with a leading '_' would make that "__", which GLSL ES reserves (3.7) and a
+        // strict compiler refuses; such a name takes 'U' in place of the prefix's last '_', which no
+        // name without a leading '_' can produce, so no two samplers share a uniform.
+        String SamplerCompanionUniformName(const char* prefix, const String& samplerName);
         // The runtime half of ClampMultisampleFetchPass's deferDirectUnsignedFetches. A
         // usampler2DMS[Array] reads integer color textures, which the backend may allocate with
         // fewer samples than MobileGL advertises, AND the stencil aspect of multisample
