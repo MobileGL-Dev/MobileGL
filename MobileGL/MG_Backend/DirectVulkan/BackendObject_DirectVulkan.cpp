@@ -648,7 +648,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
 
     Bool BackendObject_DirectVulkan::SuspendServerWindow(void* window) {
         const auto lock = EGLRegistry().Lock();
-        // The monolith's one renderer IS its window; only surface targets can be swapped under it.
+        // Only surface targets can be swapped under the renderer.
         if (window == nullptr || !UsesSurfaceTargets()) return false;
         Vector<EGLSurface> onWindow;
         for (const EGLSurface client : EGLRegistry().WindowSurfacesOn(window)) {
@@ -731,8 +731,11 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         return followed;
     }
 
+    // Every transport, the monolith included. A renderer rebuilt per window surface would drop
+    // every object a living context still holds: an SDL application whose window is recreated
+    // under its context (Minecraft 26.3) would then write to buffers the new renderer never had.
     Bool BackendObject_DirectVulkan::UsesSurfaceTargets() const {
-        return MG_Config::Transport != MG_Config::TransportMode::Monolith;
+        return true;
     }
 
     void BackendObject_DirectVulkan::OnEGLSurfaceForgotten(EGLSurface surface) {

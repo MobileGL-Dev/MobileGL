@@ -68,8 +68,9 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         Bool InitPbufferSurface(EGLint width, EGLint height) override;
         void OnEGLSurfaceReleased(EGLSurface surface) override;
         void OnEGLSurfaceForgotten(EGLSurface surface) override;
-        // A served session keeps one renderer across all its client's surfaces and switches the
-        // renderer's surface target instead (VulkanRenderer::ActivateSurfaceTarget).
+        // One renderer is kept across all of a session's surfaces, and the renderer's surface
+        // target is switched instead (VulkanRenderer::ActivateSurfaceTarget): the renderer owns the
+        // device and every object, so a context moved to a new window keeps its buffers and textures.
         Bool UsesSurfaceTargets() const;
         static Uint64 SurfaceTargetKey(EGLSurface surface) { return reinterpret_cast<Uint64>(surface); }
         void UpdateAdvertisedExtensions();
