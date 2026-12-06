@@ -17,6 +17,24 @@ namespace MobileGL::MG_Util::PixelStoreProcessor {
                                          TextureInternalFormat targetInternalFormat,
                                          TextureInputFormat textureInputFormat, TexturePixelDataType inputDataType,
                                          IntVec3 dimension, Bool isBitmap, SizeT& outSize);
+    // The rows of an unpacked image, RowBytes long each: straight in the client's memory when the
+    // unpack copies bytes unchanged (no texel conversion, byte swap or depth-stencil packing),
+    // otherwise in a tightly packed copy this object owns.
+    struct UnpackedRows {
+        const Uint8* Rows = nullptr;
+        SizeT RowStride = 0;
+        SizeT ImageStride = 0;
+        void* Owned = nullptr;
+        UnpackedRows() = default;
+        UnpackedRows(const UnpackedRows&) = delete;
+        UnpackedRows& operator=(const UnpackedRows&) = delete;
+        ~UnpackedRows() { free(Owned); }
+    };
+    // Fills rows for ProcessTexturePixelsDataUnpack's input, given the internal bytes of one row.
+    // False when the unpack produced nothing.
+    Bool UnpackRows(const void* inputPixels, const PixelStoreParameters& params,
+                    TextureInternalFormat targetInternalFormat, TextureInputFormat textureInputFormat,
+                    TexturePixelDataType inputDataType, IntVec3 dimension, SizeT rowBytes, UnpackedRows& rows);
     void* ProcessTexturePixelsDataPack(const void* inputPixels, const PixelStoreParameters& params,
                                        TextureInternalFormat srcInternalFormat, TexturePixelDataType srcDataType,
                                        TextureInputFormat dstInputFormat, TexturePixelDataType dstDataType,

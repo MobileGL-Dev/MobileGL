@@ -26,6 +26,7 @@ using namespace MobileGL;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::BakeImageFormatQualifiers;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::BuildPassthroughTessControlEssl;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::ClampUnsignedMultisampleFetches;
+using MobileGL::MG_Backend::DirectGLES::PrgramImpl::EmulateTextureLodBias;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::ExtractPerVertexBlockMembers;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::ForceFlatIntegerVaryings;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::IMAGE_ARRAY_ELEMENT_PREFIX;
@@ -34,7 +35,9 @@ using MobileGL::MG_Backend::DirectGLES::PrgramImpl::IMAGE_SPLIT_READ_ALIAS_PREFI
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::IMAGE_WRITE_ALIAS_PREFIX;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::IMAGE_WRITEONLY_ALIAS_PREFIX;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::ImageArrayUnitPlan;
+using MobileGL::MG_Backend::DirectGLES::PrgramImpl::LOD_BIAS_UNIFORM_PREFIX;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::LowerZeroGradCubeArrayShadowLookups;
+using MobileGL::MG_Backend::DirectGLES::PrgramImpl::MS_SAMPLE_MAX_UNIFORM_PREFIX;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::PointSizeExtensionName;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::RedeclareClipCullDistanceInputsInPerVertexBlock;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::RedeclareClipCullDistancesInPerVertexBlock;
@@ -44,6 +47,7 @@ using MobileGL::MG_Backend::DirectGLES::PrgramImpl::RequestClipCullDistanceExten
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::RequestExtendedImageFormats;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::RequestPointSizeExtension;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::RequestViewportArrayExtension;
+using MobileGL::MG_Backend::DirectGLES::PrgramImpl::SamplerCompanionUniformName;
 using MobileGL::MG_Backend::DirectGLES::PrgramImpl::SplitReadWriteImageUniforms;
 
 namespace {
@@ -1788,6 +1792,36 @@ TEST(ClampUnsignedMultisampleFetchesTest, BoundsTheSampleOfEveryUnsignedMultisam
     const String untouched = "#version 320 es\nuniform highp sampler2DMS colorMs;\n"
                              "void main() { highp vec4 c = texelFetch(colorMs, ivec2(0), 3); }\n";
     EXPECT_EQ(ClampUnsignedMultisampleFetches(untouched), untouched);
+}
+
+// A sampler whose name starts with '_' (the translator's own names do) must not give its companion
+// uniform a "__", which GLSL ES reserves and a strict compiler refuses; and the name it gets must
+// not be one another sampler's name maps to.
+TEST(SamplerCompanionUniformNameTest, ALeadingUnderscoreNeverMakesADoubleUnderscore) {
+    EXPECT_EQ(SamplerCompanionUniformName(LOD_BIAS_UNIFORM_PREFIX, "tex"), "mg_lodBias_tex");
+    EXPECT_EQ(SamplerCompanionUniformName(LOD_BIAS_UNIFORM_PREFIX, "_tex"), "mg_lodBiasU_tex");
+    EXPECT_NE(SamplerCompanionUniformName(LOD_BIAS_UNIFORM_PREFIX, "_tex"),
+              SamplerCompanionUniformName(LOD_BIAS_UNIFORM_PREFIX, "U_tex"));
+    EXPECT_EQ(SamplerCompanionUniformName(MS_SAMPLE_MAX_UNIFORM_PREFIX, "_s"), "mg_msSampleMaxU_s");
+
+    const String essl = "#version 320 es\n"
+                        "precision highp float;\n"
+                        "uniform highp sampler2D _uniform_00_02;\n"
+                        "layout(location = 0) in highp vec2 uv;\n"
+                        "layout(location = 0) out highp vec4 color;\n"
+                        "void main() { color = texture(_uniform_00_02, uv); }\n";
+    const String biased = EmulateTextureLodBias(essl);
+    EXPECT_TRUE(Contains(biased, "uniform highp float mg_lodBiasU_uniform_00_02;")) << biased;
+    EXPECT_TRUE(Contains(biased, "mg_lodBiasU_uniform_00_02)")) << biased;
+    EXPECT_FALSE(Contains(biased, "__")) << biased;
+
+    const String fetch = "#version 320 es\n"
+                         "uniform highp usampler2DMS _uniform_00_03;\n"
+                         "layout(location = 0) out highp uvec4 color;\n"
+                         "void main() { color = texelFetch(_uniform_00_03, ivec2(0), 1); }\n";
+    const String clamped = ClampUnsignedMultisampleFetches(fetch);
+    EXPECT_TRUE(Contains(clamped, "min(1, mg_msSampleMaxU_uniform_00_03)")) << clamped;
+    EXPECT_FALSE(Contains(clamped, "__")) << clamped;
 }
 
 // End to end, the way the program build runs it: the SPIR-V pass defers the direct usampler2DMS

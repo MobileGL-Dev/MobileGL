@@ -13,6 +13,7 @@
 #include <MG_Util/Converters/GLToMG/TextureEnumConverter.h>
 #include <MG_Util/Metrics/TextureMetrics.h>
 #include <Config.h>
+#include <MG_Backend/BackendObject.h>
 #include <MG_State/GLState/Core.h>
 #include <MG_State/GLState/ErrorState/Error.h>
 #include <MG_Util/Converters/GLToStr/GLEnumConverter.h>
@@ -1426,19 +1427,14 @@ namespace MobileGL::MG_Impl::GLImpl {
         BufferTarget bufferTarget = MG_Util::ConvertGLEnumToBufferTarget(target);
         if (!BufferImpl::ValidateBufferTarget(bufferTarget)) return;
 
-        SharedPtr<MG_State::GLState::BufferObject> bufferObject;
-        if (buffer != 0) {
-            Bool doesBufferObjectCreated = MG_State::pGLContext->ValidateBufferObject(buffer);
-            if (!doesBufferObjectCreated) {
-                MG_State::pGLContext->CreateBufferObject(buffer);
-            }
-            bufferObject = MG_State::pGLContext->GetBufferObject(buffer);
-        }
-
         auto& bindingSlot = GetBufferBindingSlot(bufferTarget);
-        bindingSlot.Bind(bufferObject);
-        MGLOG_D("%s: bind buffer object %d -> %s", __func__, bufferObject ? bufferObject->GetExternalIndex() : 0,
-                MG_Util::ConvertGLEnumToString(target).c_str());
+        if (buffer == 0) {
+            bindingSlot.Bind(nullptr);
+        } else {
+            // One find-or-create lookup: binding a generated name with no object yet creates it.
+            bindingSlot.Bind(MG_State::pGLContext->CreateBufferObject(buffer));
+        }
+        MGLOG_D("%s: bind buffer object %d -> %s", __func__, buffer, MG_Util::ConvertGLEnumToString(target).c_str());
     }
 
     void GenBuffers_State(GLsizei n, GLuint* buffers) {
@@ -1487,7 +1483,6 @@ namespace MobileGL::MG_Impl::GLImpl {
         MG_State::pGLContext->NoteBufferBindPointChanged(bufferTarget);
 
         auto& point = MG_State::pGLContext->GetBufferBindingPoint(bufferTarget, pointIndex);
-        SharedPtr<MG_State::GLState::BufferObject> bufferObject;
         if (buffer == 0) {
             point.Bind(nullptr);
             point.SetRange(Range1D(0, 0));
@@ -1497,11 +1492,8 @@ namespace MobileGL::MG_Impl::GLImpl {
 
         if (!BufferImpl::ValidateBufferName(buffer, true)) return;
 
-        Bool doesBufferObjectCreated = MG_State::pGLContext->ValidateBufferObject(buffer);
-        if (!doesBufferObjectCreated) {
-            MG_State::pGLContext->CreateBufferObject(buffer);
-        }
-        bufferObject = MG_State::pGLContext->GetBufferObject(buffer);
+        // One find-or-create lookup: binding a generated name with no object yet creates it.
+        const auto& bufferObject = MG_State::pGLContext->CreateBufferObject(buffer);
 
         point.Bind(bufferObject);
         if (bufferObject) {
@@ -1541,16 +1533,17 @@ namespace MobileGL::MG_Impl::GLImpl {
             return false;
         }
         // GL_UNIFORM_BUFFER and GL_SHADER_STORAGE_BUFFER each constrain the offset to their own
-        // implementation-defined alignment, which glGetIntegerv already answers.
+        // implementation-defined alignment: the limits glGetIntegerv answers with, read directly.
         GLenum alignmentQuery = GL_NONE;
-        if (target == GL_SHADER_STORAGE_BUFFER) {
+        GLint alignment = 0;
+        if (const auto& backend = MG_Backend::pActiveBackendObject; backend && target == GL_SHADER_STORAGE_BUFFER) {
             alignmentQuery = GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT;
-        } else if (target == GL_UNIFORM_BUFFER) {
+            alignment = static_cast<GLint>(backend->GetDynamicParameters().ShaderStorageBufferOffsetAlignment);
+        } else if (backend && target == GL_UNIFORM_BUFFER) {
             alignmentQuery = GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT;
+            alignment = static_cast<GLint>(backend->GetDynamicParameters().UniformBufferOffsetAlignment);
         }
         if (alignmentQuery != GL_NONE) {
-            GLint alignment = 0;
-            GetIntegerv(alignmentQuery, &alignment);
             if (alignment > 0 && (offset % static_cast<GLintptr>(alignment)) != 0) {
                 MG_State::pGLContext->RecordError(
                     ErrorCode::InvalidValue,
@@ -1615,7 +1608,6 @@ namespace MobileGL::MG_Impl::GLImpl {
         MG_State::pGLContext->NoteBufferBindPointChanged(bufferTarget);
 
         auto& point = MG_State::pGLContext->GetBufferBindingPoint(bufferTarget, index);
-        SharedPtr<MG_State::GLState::BufferObject> bufferObject;
         if (buffer == 0) {
             point.Bind(nullptr);
             point.SetRange(Range1D(0, 0));
@@ -1625,11 +1617,8 @@ namespace MobileGL::MG_Impl::GLImpl {
 
         if (!BufferImpl::ValidateBufferName(buffer, true)) return;
 
-        Bool doesBufferObjectCreated = MG_State::pGLContext->ValidateBufferObject(buffer);
-        if (!doesBufferObjectCreated) {
-            MG_State::pGLContext->CreateBufferObject(buffer);
-        }
-        bufferObject = MG_State::pGLContext->GetBufferObject(buffer);
+        // One find-or-create lookup: binding a generated name with no object yet creates it.
+        const auto& bufferObject = MG_State::pGLContext->CreateBufferObject(buffer);
 
         point.Bind(bufferObject);
         if (bufferObject) {

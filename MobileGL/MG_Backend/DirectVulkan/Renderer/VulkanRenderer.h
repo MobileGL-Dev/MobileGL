@@ -453,6 +453,9 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         // (size or orientation). This - not a VK_SUBOPTIMAL_KHR result - is what decides a
         // rebuild, so a surface the driver merely considers suboptimal cannot thrash.
         Bool SwapchainIsOutOfDate();
+        // SwapchainIsOutOfDate for the per-frame poll after a present, at most once per
+        // kSurfacePollInterval: on X11 the capabilities query is a server round trip.
+        Bool SwapchainIsOutOfDatePolled();
         // Returns false when the surface is zero-area (minimized/hidden window):
         // no new swapchain is installed and presentation must stay suspended.
         Bool RecreateSwapchain();
@@ -1141,6 +1144,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         // The m_config.SwapInterval the live swapchain was built for; Present compares the two.
         Optional<Int> m_swapchainSwapInterval;
         Bool m_swapchainResizeRequested = false;
+        static constexpr std::chrono::milliseconds kSurfacePollInterval{50};
+        std::chrono::steady_clock::time_point m_lastSurfacePoll{};
         // Presentation is suspended while the window is zero-area (minimized): the
         // swapchain is unusable/out of date, so Present drops frames instead of
         // submitting on a signaled fence / presenting never-acquired images.
@@ -1527,10 +1532,17 @@ namespace MobileGL::MG_Backend::DirectVulkan {
             Bool fullCoverageSampleMask = false;
             VkPipeline pipeline = VK_NULL_HANDLE;
         };
-        static constexpr Uint32 kPipelineMemoSize = 8;
-        PipelineMemoEntry m_pipelineMemo[kPipelineMemoSize];
-        Uint32 m_pipelineMemoCount = 0;
-        Uint32 m_pipelineMemoNext = 0;
+        // 16 sets of 4 ways, indexed by the program, vertex layout and mode: a frame cycling
+        // through more programs than a short list holds would otherwise miss on every draw and
+        // rehash the whole pipeline description in the factory.
+        static constexpr Uint32 kPipelineMemoWays = 4;
+        static constexpr Uint32 kPipelineMemoSets = 16;
+        static constexpr Uint32 PipelineMemoSet(Uint64 programHash, Uint64 vertexInputHash, GLenum mode) {
+            const Uint64 mixed = (programHash ^ (vertexInputHash * 0x9e3779b97f4a7c15ull)) + mode;
+            return static_cast<Uint32>((mixed ^ (mixed >> 31)) % kPipelineMemoSets);
+        }
+        PipelineMemoEntry m_pipelineMemo[kPipelineMemoWays * kPipelineMemoSets];
+        Uint8 m_pipelineMemoNext[kPipelineMemoSets] = {};
 
         // P2 D12.1's arm selector, and the whole of the pipeline memo's re-key. Returns the
         // render-state CSO this draw is keyed on, or the null handle when the pre-handle arm
@@ -1670,8 +1682,10 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         // context whose monotonic version the cache is keyed on. The handle arm has no
         // such cache to drop - a CSO handle is not derived from a monotonic version.
         void InvalidatePipelineMemo() {
-            m_pipelineMemoCount = 0;
-            m_pipelineMemoNext = 0;
+            for (auto& entry : m_pipelineMemo)
+                entry.pipeline = VK_NULL_HANDLE;
+            for (auto& next : m_pipelineMemoNext)
+                next = 0;
             m_pipelineStateHashValid = false;
         }
         UnorderedMap<ProgramFactory::HashType, VkPipeline> m_computePipelines;

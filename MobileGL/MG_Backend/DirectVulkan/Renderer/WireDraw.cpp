@@ -1148,10 +1148,10 @@ namespace MobileGL::MG_Backend::DirectVulkan {
                 vkCmdBindVertexBuffers(frame.commandBuffer, i, 1, &vertexSlices[i].buffer, &vertexSlices[i].offset);
         }
         Uint32 binding = static_cast<Uint32>(vertexSlices.size());
-        for (Uint32 location = 0; location < kMaxVertexAttribs; ++location) {
-            if (!(programObj.activeVertexInputLocationMask & (1u << location)) ||
-                (input.attributeLocationMask & (1u << location)))
-                continue;
+        // Locations the program reads that no enabled array supplies, ascending.
+        for (Uint32 pending = programObj.activeVertexInputLocationMask & ~input.attributeLocationMask; pending != 0;
+             pending &= pending - 1) {
+            const Uint32 location = static_cast<Uint32>(std::countr_zero(pending));
             VkFormat format = VK_FORMAT_UNDEFINED;
             const void* data = nullptr;
             VkDeviceSize size = 0;

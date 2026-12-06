@@ -93,6 +93,28 @@ namespace MobileGL::MG_State::GLState {
     // Byte store for anything the application may end up holding a mapped pointer into.
     using MapAlignedData = std::vector<Uint8, MapAlignedAllocator<Uint8>>;
 
+    // MapAlignedAllocator whose resize leaves new bytes uninitialized: for stores whose bytes
+    // are all written before they are read, where zero-filling would be pure cost.
+    template <typename T>
+    struct MapAlignedUninitAllocator : MapAlignedAllocator<T> {
+        MapAlignedUninitAllocator() noexcept = default;
+        template <typename U>
+        MapAlignedUninitAllocator(const MapAlignedUninitAllocator<U>&) noexcept {}
+
+        template <typename U>
+        void construct(U* pointer) noexcept {
+            ::new (static_cast<void*>(pointer)) U;
+        }
+        template <typename U, typename... Args>
+        void construct(U* pointer, Args&&... args) {
+            ::new (static_cast<void*>(pointer)) U(std::forward<Args>(args)...);
+        }
+    };
+
+    // The write-map staging store: an invalidating map leaves its contents undefined, and
+    // every other map copies the current contents over the whole mapped range first.
+    using MapStagingData = std::vector<Uint8, MapAlignedUninitAllocator<Uint8>>;
+
     // Opaque, refcounted handle to the backend's GPU storage for one buffer
     // (the driver-side resource). The active backend derives from it and attaches
     // its own payload (GLESBufferResource); since P13 it is held by the backend's own

@@ -1971,6 +1971,14 @@ namespace MobileGL::MG_Backend::DirectGLES {
             }
         } // namespace
 
+        String SamplerCompanionUniformName(const char* prefix, const String& samplerName) {
+            String name(prefix);
+            if (!samplerName.empty() && samplerName.front() == '_' && !name.empty() && name.back() == '_') {
+                name.back() = 'U';
+            }
+            return name + samplerName;
+        }
+
         String EmulateTextureLodBias(const String& glslCode, Bool avoidExplicitLodBias) {
 #ifdef TRACY_ENABLE
             ZoneScopedC(TRACY_ZONECOLOR_BACKEND);
@@ -1987,7 +1995,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                 const String samplerType = (*it)[1].str();
                 if (!IsBiasableSamplerType(samplerType)) continue;
                 const String name = (*it)[2].str();
-                samplerNames.emplace(name, String(LOD_BIAS_UNIFORM_PREFIX) + name);
+                samplerNames.emplace(name, SamplerCompanionUniformName(LOD_BIAS_UNIFORM_PREFIX, name));
             }
             if (samplerNames.empty()) {
                 return glslCode;
@@ -2146,7 +2154,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             Vector<std::pair<SizeT, String>> declEnds; // where each declaration ends, and its uniform
             for (std::sregex_iterator it(glslCode.begin(), glslCode.end(), declRegex), end; it != end; ++it) {
                 const String name = (*it)[1].str();
-                const String clampName = String(MS_SAMPLE_MAX_UNIFORM_PREFIX) + name;
+                const String clampName = SamplerCompanionUniformName(MS_SAMPLE_MAX_UNIFORM_PREFIX, name);
                 if (clampNames.emplace(name, clampName).second) {
                     declEnds.emplace_back(static_cast<SizeT>(it->position(0) + it->length(0)), clampName);
                 }

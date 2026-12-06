@@ -428,19 +428,24 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         // Descriptor-set reuse across recent draws (see BindProgramUniformBuffers).
         // When a draw's resolved descriptor content is byte-identical to one memoized
         // earlier, reuse that VkDescriptorSet and skip AcquireDescriptorSet +
-        // vkUpdateDescriptorSets - only the bind-time dynamic offsets differ. Four
-        // entries with round-robin replacement rather than one: draws alternating
-        // between two programs (MC's chunk<->entity ping-pong) would thrash a single
-        // slot into a full re-allocate+write every draw. Reset each frame in BeginFrame
-        // because the frame's descriptor sets are recycled there.
+        // vkUpdateDescriptorSets - only the bind-time dynamic offsets differ. 16 sets of 4
+        // ways, indexed by the signature: draws cycling through more textures than a handful
+        // (a texture bind per draw) would otherwise miss every time and allocate and write a
+        // set per draw, draining the frame's pools. Reset each frame in BeginFrame because
+        // the frame's descriptor sets are recycled there.
         struct DescriptorReuseEntry {
             Uint64 signature = 0;
             VkDescriptorSet set = VK_NULL_HANDLE;
             Bool valid = false;
         };
-        static constexpr Uint32 kDescriptorReuseMemoSize = 4;
+        static constexpr Uint32 kDescriptorReuseMemoWays = 4;
+        static constexpr Uint32 kDescriptorReuseMemoSets = 16;
+        static constexpr Uint32 kDescriptorReuseMemoSize = kDescriptorReuseMemoWays * kDescriptorReuseMemoSets;
+        static constexpr Uint32 DescriptorReuseMemoSet(Uint64 signature) {
+            return static_cast<Uint32>((signature ^ (signature >> 29)) % kDescriptorReuseMemoSets);
+        }
         DescriptorReuseEntry m_descriptorReuseMemo[kDescriptorReuseMemoSize];
-        Uint32 m_descriptorReuseMemoNext = 0;
+        Uint8 m_descriptorReuseMemoNext[kDescriptorReuseMemoSets] = {};
 
         // vkCmdBindDescriptorSets dedup: consecutive draws with a static uniform
         // block resolve to the same set AND the same dynamic offsets, so the

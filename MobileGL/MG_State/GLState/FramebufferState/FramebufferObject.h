@@ -193,6 +193,13 @@ namespace MobileGL {
             const Uint m_externalIndex = 0;
             const Uint64 m_lifetimeId = AllocateLifetimeId();
             FramebufferAttachmentObjectArray m_attachmentObjects;
+            // GetViewCount and IsMultiview read only m_attachmentObjects, which changes only
+            // through BumpAttachmentVersion's callers: their answers are kept until then, since
+            // every draw asks (multiview validation).
+            void ComputeViewInfo() const;
+            mutable Bool m_viewInfoValid = false;
+            mutable Bool m_viewInfoMultiview = false;
+            mutable Int m_viewInfoCount = 1;
             FramebufferAttachmentVersionArray m_attachmentVersions;
 
             FramebufferAttachmentArray m_drawBuffers; // Probably no versioning needed for this, just check equality

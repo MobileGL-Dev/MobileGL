@@ -241,22 +241,32 @@ namespace MobileGL::MG_State::GLState {
     }
 
     Bool FramebufferObject::IsMultiview() const {
-        for (const auto& attachment : m_attachmentObjects) {
-            if (attachment.IsValid() && attachment.IsTexture() && attachment.IsMultiview()) return true;
-        }
-        return false;
+        if (!m_viewInfoValid) ComputeViewInfo();
+        return m_viewInfoMultiview;
     }
 
     Int FramebufferObject::GetViewCount() const {
-        Int numViews = 0;
+        if (!m_viewInfoValid) ComputeViewInfo();
+        return m_viewInfoCount;
+    }
+
+    void FramebufferObject::ComputeViewInfo() const {
+        m_viewInfoMultiview = false;
         for (const auto& attachment : m_attachmentObjects) {
-            if (!attachment.IsValid() || attachment.IsEmpty()) continue;
-            const Int views = attachment.IsTexture() ? attachment.GetNumViews() : 0;
-            if (views == 0) return 1;
-            if (numViews != 0 && views != numViews) return 1;
-            numViews = views;
+            if (attachment.IsValid() && attachment.IsTexture() && attachment.IsMultiview()) m_viewInfoMultiview = true;
         }
-        return std::max<Int>(numViews, 1);
+        m_viewInfoCount = [this] {
+            Int numViews = 0;
+            for (const auto& attachment : m_attachmentObjects) {
+                if (!attachment.IsValid() || attachment.IsEmpty()) continue;
+                const Int views = attachment.IsTexture() ? attachment.GetNumViews() : 0;
+                if (views == 0) return 1;
+                if (numViews != 0 && views != numViews) return 1;
+                numViews = views;
+            }
+            return std::max<Int>(numViews, 1);
+        }();
+        m_viewInfoValid = true;
     }
 
     Bool FramebufferObject::HasLayerTargetMismatch() const {
@@ -322,6 +332,7 @@ namespace MobileGL::MG_State::GLState {
 #undef MOBILEGL_DEFINE_FRAMEBUFFER_DEFAULT_SETTER
 
     void FramebufferObject::BumpAttachmentVersion(FramebufferAttachmentType type) {
+        m_viewInfoValid = false;
         ++m_attachmentVersions[static_cast<SizeT>(type)];
         ++m_objectVersion;
         MGP_NOTE_AGGREGATE(FramebufferAttachment);

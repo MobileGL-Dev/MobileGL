@@ -61,6 +61,13 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         constexpr VmaAllocationCreateFlags kResidentBufferAllocationFlags =
             VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
         constexpr SizeT kLiveResourcePruneThreshold = 256;
+        // A store up to this size keeps a host shadow and is renamed when written busy (see
+        // RespecifyWireBuffer); a larger one is device-local where Initialize asks for that.
+        constexpr SizeT kWireShadowMaxStore = 64u << 10;
+        // A device-local store stages every write, its first upload included. One this large gets a
+        // staging buffer of its own: the frame arena would grow to fit it and keep that much host
+        // memory in every frame slot.
+        constexpr SizeT kDedicatedStagingBytes = 4u << 20;
 
         // See VkBufferManager::AcquireUnboundStorageDescriptor. 256 bytes: comfortably past
         // every minStorageBufferOffsetAlignment in the wild, and free.
@@ -236,6 +243,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         DeferWireRelease(std::move(resource->buffer),
                          resource->imported ? T0ReleaseSerial(orphanedUseSerial) : orphanedUseSerial);
         resource->imported = false;
+        resource->deviceLocal = false;
         resource->size = desc.Width;
         resource->lastUseSerial = 0;
         resource->lastUseSubmitIndex = 0; // M2 r2: the new store carries no submission yet (B3's stamp is per store)
@@ -256,7 +264,6 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         PublishWireReclaimGauges();
         // P15 S0 (M4): a small store starts a host shadow. Its bytes are undefined until written
         // (glBufferData without data), so zeros are as good a starting copy as the new memory's.
-        constexpr SizeT kWireShadowMaxStore = 64u << 10;
         constexpr SizeT kWireShadowBudget = 64u << 20;
         if (MG_Config::Features.MagmaWriteRename != MG_Config::QuirkOverride::ForceOff &&
             resource->size <= kWireShadowMaxStore && m_wireShadowBytes + resource->size <= kWireShadowBudget) {
@@ -273,6 +280,19 @@ namespace MobileGL::MG_Backend::DirectVulkan {
     Bool VkBufferManager::CreateWireStoreBuffer(WireBufferResource& resource) {
         VkBufferUsageFlags usage = kPersistentBackedUsage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (m_initInfo.transformFeedbackUsageEnabled) usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
+        // Unmapped: host writes reach it as staged copies (WriteWireBuffer), and a host read moves
+        // the store to host memory (DemoteWireStore).
+        resource.deviceLocal = m_deviceLocalStores && !resource.keepHostVisible && resource.size > kWireShadowMaxStore;
+        if (resource.deviceLocal) {
+            return resource.buffer.Create({
+                .allocator = m_initInfo.allocator,
+                .size = resource.size,
+                .usage = usage,
+                .memoryUsage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+                .allocationFlags = 0,
+                .requiredFlags = 0,
+            });
+        }
         return resource.buffer.Create({
                    .allocator = m_initInfo.allocator,
                    .size = resource.size,
@@ -282,6 +302,49 @@ namespace MobileGL::MG_Backend::DirectVulkan {
                    .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                }) &&
                resource.buffer.Map() != nullptr;
+    }
+
+    // A host read of a device-local store (a CPU conversion, an indirect draw's parameters, a
+    // readback) or a write no copy can carry moves the store to host memory for the rest of the
+    // buffer's life: one wait for the copy that fills it, instead of one per read.
+    Bool VkBufferManager::DemoteWireStore(WireBufferResource& resource) {
+        const VkCommandBuffer commands =
+            m_copyProvider ? m_copyProvider->AcquireBufferCopyCommandBuffer() : VK_NULL_HANDLE;
+        if (commands == VK_NULL_HANDLE) return false;
+        VkBufferObject deviceStore = std::move(resource.buffer);
+        resource.keepHostVisible = true;
+        if (!CreateWireStoreBuffer(resource)) {
+            resource.buffer.Destroy();
+            resource.buffer = std::move(deviceStore);
+            resource.deviceLocal = true;
+            return false;
+        }
+        ++m_wireStoreCount;
+        VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        before.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        before.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        EndActiveRenderPassOn(commands);
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                             &before, 0, nullptr, 0, nullptr);
+        const VkBufferCopy whole{0, 0, static_cast<VkDeviceSize>(resource.size)};
+        vkCmdCopyBuffer(commands, deviceStore.GetHandle(), resource.buffer.GetHandle(), 1, &whole);
+        VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        after.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        after.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &after,
+                             0, nullptr, 0, nullptr);
+        DeferWireRelease(std::move(deviceStore), m_frameSerial);
+        resource.lastUseSerial = m_frameSerial;
+        if (pVulkanRenderer) resource.lastUseSubmitIndex = pVulkanRenderer->GetWireNextSubmitIndex();
+        // The host waits for the copy like for any GPU write (WaitForWireBufferHostAccess).
+        resource.gpuWritesPending = true;
+        constexpr Uint64 kLoggedDemotions = 8;
+        if (++m_wireDemotions <= kLoggedDemotions) {
+            MGLOG_I("Magma: a %llu-byte wire store moved to host memory for a host access%s",
+                    static_cast<unsigned long long>(resource.size),
+                    m_wireDemotions == kLoggedDemotions ? " (later moves are not logged)" : "");
+        }
+        return true;
     }
 
     void VkBufferManager::ReleaseRenameSpares(WireBufferResource& resource) {
@@ -411,6 +474,17 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         if (size == 0) return;
         resource->contentSerial = ++m_wireContentSerial;
         if (!resource->shadow.empty()) Memcpy(resource->shadow.data() + offset, bytes, static_cast<SizeT>(size));
+        // A device-local store has no mapping: the write is a staged copy, ordered like any other
+        // command. A range no copy can carry (unaligned) moves the store to host memory first.
+        if (resource->deviceLocal) {
+            if (((offset | size) & 3u) == 0 &&
+                StagedWireRangeCopy(*resource, bytes, static_cast<SizeT>(offset), static_cast<SizeT>(size))) {
+                MG_Record::StagedShadowStore::CoverageAdd(resource->stagedCoverage, static_cast<SizeT>(offset),
+                                                          static_cast<SizeT>(offset + size));
+                return;
+            }
+            (void)DemoteWireStore(*resource);
+        }
         Bool uploaded = false;
 
         // ---- P7 wave 2 package B3: WHAT EACH TERM OF THIS PREDICATE IS FOR -----------------
@@ -611,6 +685,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
             Memcpy(dst, resource->shadow.data() + offset, static_cast<SizeT>(size));
             return true;
         }
+        // From now on the store is read in host memory; the wait below covers the copy filling it.
+        if (resource->deviceLocal && !DemoteWireStore(*resource)) return false;
         // Concurrent GPU reads do not prevent a CPU read. Only staged copies or
         // shader writes need a host visibility barrier and a submission wait;
         // ordinary index/vertex inspection must not stall once per draw.
@@ -716,7 +792,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
     Bool VkBufferManager::ReadbackWireBuffer(MG_Pipe::MGPipeHandle res, Uint64 offset, Uint64 size) {
         auto* resource = FindWireBuffer(res);
         if (resource == nullptr || size == 0 || offset > resource->size || size > resource->size - offset ||
-            resource->buffer.GetMappedData() == nullptr) {
+            (resource->buffer.GetMappedData() == nullptr && !resource->deviceLocal)) {
             return false;
         }
         if (resource->imported) {
@@ -881,6 +957,8 @@ namespace MobileGL::MG_Backend::DirectVulkan {
     void* VkBufferManager::DonateWireBuffer(MG_Pipe::MGPipeHandle res, Uint64 size, const void* seedBytes) {
         auto* resource = FindWireBuffer(res);
         if (resource == nullptr || size == 0 || size != resource->size) return nullptr;
+        // A device-local store has no mapping to give: the client keeps its own copy, and its
+        // writes reach the store as staged copies.
         void* mapped = resource->buffer.GetMappedData();
         if (mapped == nullptr) return nullptr;
         if (resource->imported) return mapped; // already donated: the same pointer
@@ -920,6 +998,7 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         resource->buffer.AdoptExternal(ctx.device, imported.buffer, imported.memory, size, imported.mapped,
                                        imported.coherent, ahb);
         resource->imported = true;
+        resource->deviceLocal = false;
         DropWireShadow(*resource);
         resource->lastUseSerial = 0;
         resource->lastUseSubmitIndex = 0;
@@ -1327,6 +1406,15 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         m_currentFrameIndex = 0;
         m_frameSerial = 1;
         m_completedSerialFloor = 0;
+        // A discrete GPU reads host memory across its bus, on every draw that names the store; a
+        // unified-memory device has one memory, where a mapped store costs the GPU nothing.
+        const VkPhysicalDeviceProperties* device = nullptr;
+        vmaGetPhysicalDeviceProperties(initInfo.allocator, &device);
+        const MG_Config::QuirkOverride placement = MG_Config::Features.MagmaDeviceLocalBuffers;
+        m_deviceLocalStores = placement == MG_Config::QuirkOverride::ForceOn ||
+                              (placement == MG_Config::QuirkOverride::Auto && device != nullptr &&
+                               device->deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+        if (m_deviceLocalStores) MGLOG_I("Magma: wire stores over %zu KiB are device-local", kWireShadowMaxStore >> 10);
         if (!InitializeTransientArenas()) {
             return false;
         }
@@ -1496,7 +1584,22 @@ namespace MobileGL::MG_Backend::DirectVulkan {
             return false;
         }
         BufferSlice staging{};
-        if (!m_transientUploadArena.Upload(m_currentFrameIndex, data, static_cast<VkDeviceSize>(size), 16, staging)) {
+        VkBufferObject dedicated;
+        if (resource.deviceLocal && size >= kDedicatedStagingBytes) {
+            if (!dedicated.Create({
+                    .allocator = m_initInfo.allocator,
+                    .size = static_cast<VkDeviceSize>(size),
+                    .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                    .memoryUsage = VMA_MEMORY_USAGE_AUTO,
+                    .allocationFlags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+                    .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                }) ||
+                dedicated.Map() == nullptr || !dedicated.Upload(data, static_cast<VkDeviceSize>(size), 0)) {
+                return false;
+            }
+            staging = dedicated.GetSlice(0, static_cast<VkDeviceSize>(size));
+        } else if (!m_transientUploadArena.Upload(m_currentFrameIndex, data, static_cast<VkDeviceSize>(size), 16,
+                                                  staging)) {
             return false;
         }
         if (MG_Util::PipeStats::Enabled()) {
@@ -1532,6 +1635,10 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         EndActiveRenderPassOn(commandBuffer);
         vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
                              &afterBarrier, 0, nullptr, 0, nullptr);
+        if (dedicated.IsValid()) {
+            ++m_wireStoreCount; // parked like a store, so the live count stays exact
+            DeferWireRelease(std::move(dedicated), m_frameSerial);
+        }
 
         resource.lastUseSerial = m_frameSerial;
         // B3: the copy just recorded rides the next submission too, so a later host write to

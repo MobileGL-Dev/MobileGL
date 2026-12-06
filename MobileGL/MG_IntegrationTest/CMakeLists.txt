@@ -104,6 +104,8 @@ add_executable(MobileGLIntegrationTest
     # P15 S0: a CPU-converted vertex stream reused and re-written within a frame (DirectVulkan caches it).
     Scenarios/ConvertedVertexStreamScenario.cpp
     Scenarios/WriteRenameScenario.cpp
+    # Wire stores past 64 KiB in device-local memory (DirectVulkan on a discrete GPU).
+    Scenarios/DeviceLocalBufferScenario.cpp
     Scenarios/VaoShadowScenario.cpp
     Scenarios/SampleVariablesScenario.cpp
     Scenarios/DepthStencilReadbackScenario.cpp
@@ -957,6 +959,15 @@ mgl_itest_lane("DirectGLES.NoViewportArrayEmulation." "ViewportArrayScenario.Wit
 mgl_itest_lane("DirectVulkan.PrimGenReroute." "PrimitivesGeneratedNoXfbScenario.*"
     LOCK primgen-query-reroute.log ENV "${MGL_ITEST_VULKAN_PRIMGEN_REROUTE_ENVIRONMENT}")
 
+# DeviceLocalBufferScenario with the device-local placement pinned on: lavapipe is no discrete
+# GPU, so Auto never places a store there. The log path is the arming case's, as above.
+mgl_itest_join_environment(MGL_ITEST_VULKAN_DEVICE_LOCAL_ENVIRONMENT
+    "MOBILEGL_BACKEND_TYPE=DirectVulkan" "MOBILEGL_MAGMA_DEVICE_LOCAL_BUFFERS=1"
+    "MOBILEGL_LOG_FILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/device-local-buffers.log"
+    ${MGL_ITEST_VULKAN_ENV})
+mgl_itest_lane("DirectVulkan.DeviceLocal." "DeviceLocalBufferScenario.*"
+    LOCK device-local-buffers.log ENV "${MGL_ITEST_VULKAN_DEVICE_LOCAL_ENVIRONMENT}")
+
 # OversizedRecordingSplitScenario with the command-buffer draw budget PINNED to 64. The ambient
 # registrations run its cases under the default budget, which never splits them; this entry
 # splits every case at least once between the draws that leave state (depth, stencil, a blend
@@ -1167,8 +1178,10 @@ mgl_itest_join_environment(MGL_ITEST_GLES_ARENA_SUBSYSTEM_OFF_ENVIRONMENT
     ${MGL_ITEST_CAPABILITY_ENV} ${MGL_ITEST_COMMON_ENV})
 # ... and Magma's monolith half: the legacy AcquirePersistentMap (the wire resource table is
 # registered only off monolith, VkBufferManager.cpp RegisterWireResourceOps).
+# The placement is pinned to mapped stores: a device-local store declines the adoption, which
+# MOBILEGL_MAGMA_DEVICE_LOCAL_BUFFERS' Auto chooses on a discrete GPU.
 mgl_itest_join_environment(MGL_ITEST_VULKAN_ARENA_ARM_ENVIRONMENT
-    "MOBILEGL_TRANSPORT=monolith" "MGITEST_PERSISTENT_MAP_ARM=adopted"
+    "MOBILEGL_TRANSPORT=monolith" "MGITEST_PERSISTENT_MAP_ARM=adopted" "MOBILEGL_MAGMA_DEVICE_LOCAL_BUFFERS=0"
     "MOBILEGL_BACKEND_TYPE=DirectVulkan" "MOBILEGL_ITEST_REQUIRE_GPU=1"
     ${MGL_ITEST_CAPABILITY_ENV} ${MGL_ITEST_VULKAN_ENV})
 
@@ -2798,7 +2811,7 @@ if (MOBILEGL_BUILD_DISAGGREGATED)
         # monolith (adopted) half.
         foreach(arenaCase IN LISTS MGL_ITEST_ARENA_CASES)
             mgl_itest_lane("DirectVulkan.${mglItestArm}.Arena." "LargeArenaAdoptionScenario.${arenaCase}"
-                LABELS "${mglItestMagmaLabels}" PROPERTIES ${mglItestArmProperties} ENV "${mglItestMagmaBandEnvironment}\;MGITEST_PERSISTENT_MAP_ARM=${mglItestArenaArm}\;MOBILEGL_LOG_FILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/p11-arena${mglItestArmLogTag}-${arenaCase}.log")
+                LABELS "${mglItestMagmaLabels}" PROPERTIES ${mglItestArmProperties} ENV "${mglItestMagmaBandEnvironment}\;MGITEST_PERSISTENT_MAP_ARM=${mglItestArenaArm}\;MOBILEGL_MAGMA_DEVICE_LOCAL_BUFFERS=0\;MOBILEGL_LOG_FILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/p11-arena${mglItestArmLogTag}-${arenaCase}.log")
         endforeach()
         # P11 B2 addendum: DeletedBoundBufferScenario on Magma's three arms, same flavour (the
         # Espryt arms come from mgl_itest_register_split_arms). Before the frontend fix Magma did
@@ -2813,7 +2826,7 @@ if (MOBILEGL_BUILD_DISAGGREGATED)
         endforeach()
         # ...and the one-process arena pair (the Espryt half is beside mgl_itest_register_split_arms).
         string(REPLACE "\\;" ";" mglItestPairEnv "${mglItestMagmaBandEnvironment}")
-        list(APPEND mglItestPairEnv "MGITEST_PERSISTENT_MAP_ARM=${mglItestArenaArm}"
+        list(APPEND mglItestPairEnv "MGITEST_PERSISTENT_MAP_ARM=${mglItestArenaArm}" "MOBILEGL_MAGMA_DEVICE_LOCAL_BUFFERS=0"
              "MOBILEGL_LOG_FILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/p11-arena-pair${mglItestArmLogTag}.log")
         string(REPLACE "\\;" ";" mglItestPairLabels "${mglItestMagmaLabels}")
         set(mglItestPairName "DirectVulkan.${mglItestArm}.Arena.LargeArenaAdoptionScenario.GpuWriteThenTheTierCaseInOneProcess")
@@ -2844,7 +2857,7 @@ if (MOBILEGL_BUILD_DISAGGREGATED)
         endif()
         foreach(arenaCase IN LISTS MGL_ITEST_ARENA_CASES ITEMS ${mglItestAdoptTier0Case})
             mgl_itest_lane("DirectVulkan.${mglItestArm}.AdoptTier0." "LargeArenaAdoptionScenario.${arenaCase}"
-                LABELS "${mglItestMagmaLabels}" PROPERTIES ${mglItestArmProperties} ENV "${mglItestMagmaBandEnvironment}\;MOBILEGL_IPC_ADOPT_TIER=0\;${mglItestAdoptTier0Env}\;MGITEST_PERSISTENT_MAP_ARM=${mglItestArenaArm}\;MOBILEGL_LOG_FILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/p11-adopt-tier0${mglItestArmLogTag}-${arenaCase}.log")
+                LABELS "${mglItestMagmaLabels}" PROPERTIES ${mglItestArmProperties} ENV "${mglItestMagmaBandEnvironment}\;MOBILEGL_IPC_ADOPT_TIER=0\;${mglItestAdoptTier0Env}\;MGITEST_PERSISTENT_MAP_ARM=${mglItestArenaArm}\;MOBILEGL_MAGMA_DEVICE_LOCAL_BUFFERS=0\;MOBILEGL_LOG_FILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/p11-adopt-tier0${mglItestArmLogTag}-${arenaCase}.log")
         endforeach()
     endforeach()
 endif()

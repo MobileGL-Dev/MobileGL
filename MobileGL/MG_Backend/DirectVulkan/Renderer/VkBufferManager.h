@@ -225,6 +225,11 @@ namespace MobileGL::MG_Backend::DirectVulkan {
             // P8-D: a shader write was marked (MarkWireBufferGpuWritten) and no indirect draw has
             // recorded its INDIRECT_COMMAND_READ barrier since (TakeWireIndirectReadBarrier).
             Bool indirectReadBarrierPending = false;
+            // `buffer` is device-local and unmapped (see CreateWireStoreBuffer).
+            Bool deviceLocal = false;
+            // A host access moved the store to host memory (DemoteWireStore), and every store
+            // this buffer is respecified to stays there.
+            Bool keepHostVisible = false;
         };
         // P8-D: see GetWireHostWaitCount.
         Uint64 m_wireHostWaits = 0;
@@ -233,6 +238,10 @@ namespace MobileGL::MG_Backend::DirectVulkan {
         void DropWireShadow(WireBufferResource& resource);
         void ReleaseRenameSpares(WireBufferResource& resource);
         Bool CreateWireStoreBuffer(WireBufferResource& resource);
+        Bool DemoteWireStore(WireBufferResource& resource);
+        // See Initialize: stores past the shadow size are device-local.
+        Bool m_deviceLocalStores = false;
+        Uint64 m_wireDemotions = 0;
         Bool RenameBusyWireStore(WireBufferResource& resource);
         static Uint64 WireBufferKey(MG_Pipe::MGPipeHandle res) {
             return (static_cast<Uint64>(res.Gen) << 32) | res.Slot;

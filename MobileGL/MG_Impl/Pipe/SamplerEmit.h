@@ -777,7 +777,10 @@ namespace MobileGL::MG_Pipe {
                 const auto& sampler = ctx.GetTextureUnitObject(static_cast<Int>(unit)).GetSamplerObject();
                 m_states[unit] = sampler ? cache.Acquire(sampler->GetAllSamplerParameters(), bytes) : kMGPipeNullHandle;
             }
-            for (Uint32 unit = 0; unit < kMGPipeMaxTextureUnits; ++unit) {
+            // Units at and past m_stateRefsEnd hold no reference and get none, so the sweep stops
+            // there: a texture bind fires this emitter, and the full 192-unit table is mostly empty.
+            const Uint32 sweep = count > m_stateRefsEnd ? count : m_stateRefsEnd;
+            for (Uint32 unit = 0; unit < sweep; ++unit) {
                 const MGPipeHandle held = m_stateRefs[unit];
                 const MGPipeHandle now = unit < count ? m_states[unit] : kMGPipeNullHandle;
                 if (held == now) {
@@ -789,6 +792,7 @@ namespace MobileGL::MG_Pipe {
                 cache.Release(held);
                 m_stateRefs[unit] = now;
             }
+            m_stateRefsEnd = count;
 
             const Uint64 hash = MGPipeSamplerStateSetContentHash(m_states.data(), 0, count);
             if (!MGPipeSetHashSuppressorInstance().ShouldEmit(MGPipeSuppressorSlot::BindSamplerStates, hash)) {
@@ -950,6 +954,7 @@ namespace MobileGL::MG_Pipe {
                 cache.Release(held);
                 held = kMGPipeNullHandle;
             }
+            m_stateRefsEnd = 0;
         }
 
         void ResetCounters() { m_viewSets = m_stateSets = m_viewCreates = 0; }
@@ -986,6 +991,8 @@ namespace MobileGL::MG_Pipe {
         // state at every pass, while this one is the pin the applier's standing set is entitled
         // to and it only moves when a unit's CSO really does.
         Array<MGPipeHandle, kMGPipeMaxTextureUnits> m_stateRefs{};
+        // Every m_stateRefs entry at or past this index is null.
+        Uint32 m_stateRefsEnd = 0;
         MGPSamplerViews m_lastViews{};
         MGPSamplerStates m_lastStates{};
         MGPSamplerView m_lastView{};
