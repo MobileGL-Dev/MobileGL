@@ -52,6 +52,12 @@ set(MGL_P8A_AMBIENT_CASES
     DepthStencilReadbackAttachmentShapeScenario.DepthOfAnArrayLayerAttachmentReadsBack
     DepthStencilReadbackAttachmentShapeScenario.PackedArrayLayerAttachmentReadsBackBothAspects
     DepthStencilReadbackScenario.*
+    DeviceLocalBufferScenario.AGpuWriteIntoABigBufferIsReadBackWithTheHostBytesAroundIt
+    DeviceLocalBufferScenario.APersistentCoherentMapOfABigBufferDrawsWhatWasWrittenThroughIt
+    DeviceLocalBufferScenario.AWriteLargerThanTheStagingArenaLands
+    DeviceLocalBufferScenario.AnAlignedWriteBetweenDrawsIsSeenByTheNextDrawOnly
+    DeviceLocalBufferScenario.AnArenaSizedBufferDrawsWhatEachSubDataWrote
+    DeviceLocalBufferScenario.UnalignedWritesBetweenDrawsKeepTheBytesAroundThem
     DoublePrecisionScenario.*
     DsaUpdateKeepsTheBoundUnitScenario.*
     DualSourceBlendScenario.*

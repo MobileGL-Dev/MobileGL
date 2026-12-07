@@ -33,6 +33,7 @@ DirectVulkan:DualBlockScenario.* mechanism needs MOBILEGL_IPC_ROLE_SPLIT_STATE=1
 DirectGLES:MagmaRunAheadScenario.* single-backend Magma run-ahead lane only (integration-magma-runahead)
 DirectGLES:MagmaWireCacheScenario.* single-backend Magma wire-cache lane only (integration-magma-caches)
 DirectGLES:MagmaWireReclaimScenario.* single-backend Magma wire-arm store reclaim
+DirectGLES:DeviceLocalBufferScenario.ThePlacementIsArmedWhenTheEnvironmentPinsIt single-backend Magma device-local placement, armed only by the DirectVulkan.DeviceLocal. lane
 DirectGLES:MagmaVertexLayoutScenario.* single-backend Magma's vertex format map (Espryt hands GL_FIXED to the driver)
 DirectGLES:PrimitivesGeneratedNoXfbScenario.* single-backend the stream-query defect and its reroute are DirectVulkan's
 DirectGLES:ImageLoadStoreSsoScenario.AnImageArrayAlongsideAnotherDescriptorKeepsBothBindings single-backend DirectVulkan's descriptor binding remap
