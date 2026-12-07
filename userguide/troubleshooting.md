@@ -9,7 +9,7 @@ Debug lines need a build with `MOBILEGL_LOG_ACTIVE_LEVEL=MOBILEGL_LOG_LEVEL_DEBU
 | Setup | Where |
 |---|---|
 | Android, any app | logcat, tag `MobileGL`: `adb logcat -s MobileGL` |
-| FCL embedded (monolith build) | also `/sdcard/MG/latest.log`, if the process may write there |
+| FCL embedded (built without the split layer) | also `/sdcard/MG/latest.log`, if the process may write there |
 | Plugin in a launcher (split build) | also `/sdcard/MG/latest.client.log` and `latest.server.log` (the `inproc` backend thread writes the `.server` file) |
 | Plugin render server | logcat tags `MobileGL`, `MobileGLServer`, `MobileGLDisplay`; files `mgl.server.log` / `mglwin.server.log` in the app's private files directory |
 | Linux, Windows | only the file named by `MOBILEGL_LOG_FILE_PATH`. Split builds write `<name>.client.<ext>` and `<name>.server.<ext>`; a remote server's lines are forwarded into the client's `.server` file. |
@@ -50,19 +50,19 @@ The renderer string does not mention Espryt or Magma.
   `MOBILEGL_BUILD_DISAGGREGATED=ON`.
 - `Config: MOBILEGL_TRANSPORT='unix:...' names a transport ... staying on monolith`: put the endpoint
   in `MOBILEGL_IPC_CONTROL` and set `MOBILEGL_TRANSPORT=spawn`.
-- The plugin runs monolith in the launcher although you expected `inproc`: the APK was built without
-  an explicit `-Pmobilegl.buildDisaggregated=ON` (or `MOBILEGL_BUILD_DISAGGREGATED=ON` in the environment), so its launcher environment has no
-  `MOBILEGL_TRANSPORT`. Rebuild, or add `MOBILEGL_TRANSPORT=inproc` in the launcher's environment
+- The plugin runs monolith in the launcher although you expected `inproc`: its launcher environment
+  has no `MOBILEGL_TRANSPORT` ([platforms.md](platforms.md#the-renderer-plugin-apk)). Rebuild with
+  `-Pmobilegl.buildDisaggregated=ON`, or add `MOBILEGL_TRANSPORT=inproc` in the launcher's environment
   editor.
 
 ## Out-of-process rendering on Android
 
 | Message | Cause | Fix |
 |---|---|---|
-| `Fatal{UnmigratedSurface, "AndroidNativeWindow:use-MOBILEGL_IPC_SURFACE=server"}` (a `MetalLayer:use-MOBILEGL_IPC_SURFACE=server` twin exists for macOS) | A `spawn` client created a window surface with `MOBILEGL_IPC_SURFACE=offscreen`. An Android window cannot cross processes. The limitation is permanent. (Servers older than this fix print `AndroidNativeWindow@P12` and mention a development phase; it means the same thing.) | Use the on-screen display server and `MOBILEGL_IPC_SURFACE=server` ([android-plugin.md](android-plugin.md#out-of-process-rendering-with-a-window)), or use `inproc` |
+| `Fatal{UnmigratedSurface, "AndroidNativeWindow:use-MOBILEGL_IPC_SURFACE=server"}` (a `MetalLayer:use-MOBILEGL_IPC_SURFACE=server` twin exists for macOS) | A `spawn` client created a window surface with `MOBILEGL_IPC_SURFACE=offscreen`. An Android window cannot cross processes ([topology.md](topology.md#windows-and-surfaces)). The limitation is permanent. (Servers older than this fix print `AndroidNativeWindow@P12` and mention a development phase; it means the same thing.) | Use the on-screen display server and `MOBILEGL_IPC_SURFACE=server` ([setup/android-plugin.md](setup/android-plugin.md#render-a-launchers-game-out-of-process-on-screen)), or use `inproc` |
 | `Refuse ServerOwned (NoServerDisplay)` | `MOBILEGL_IPC_SURFACE=server`, but the server is offscreen (the plugin's service, a spawned server, any Linux server) | Start the plugin's server with **On-screen window** ticked |
 | `Refuse ServerOwned (NoServerWindow) ... is the display's surface visible?` | The display server's window was not visible when the client created its window surface | Bring the MobileGL display window to the front, then start the game |
-| `SurfaceModeMismatch` | The session's first surface was a pbuffer, so the session is offscreen; a later server window surface is refused | The application must create its window surface first |
+| `SurfaceModeMismatch` | The session's first surface was a pbuffer ([topology.md](topology.md#windows-and-surfaces)) | The application must create its window surface first |
 
 ## Connection refusals
 
@@ -103,9 +103,8 @@ In the plugin's **Render Server** screen:
 
 - `MOBILEGL_GPU_HANG_BUDGET_MS` (default 2000) ends a session whose GPU submission runs longer than
   that. Slow software rasterizers trip it; set it to `0` there.
-- When a server dies or its window goes away, the client's session is lost. With the default
-  `MOBILEGL_IPC_RECOVER=1`, the application's next context or surface creation starts a fresh
-  session; contexts from before the loss stay lost.
+- When a server dies or its window goes away, the client's session is lost; what recovers is in
+  [topology.md](topology.md#losing-the-server).
 - A GPU hang caused by one session stalls every GPU user on the device until the kernel resets the GPU
   (about 2 s, longer in some cases). This is a hardware/driver property, not something MobileGL can
   shorten.
@@ -128,14 +127,15 @@ In the plugin's **Render Server** screen:
 - Crashes inside a third-party overlay's Vulkan layer (often at exit): disable implicit layers
   for the program with the Vulkan loader's `VK_LOADER_LAYERS_DISABLE=~implicit~`.
 - The build fails with `error C2610` in `MG_Util/Damage/Damage.h`: see the build status note in
-  [windows.md](windows.md).
+  [building.md](building.md#windows).
 
 **Linux**
 
 - Windows show `presented through wl_shm` instead of `linux-dmabuf shared images`: zero-copy needs a
-  server that allocates shared images (the Android server) and a compositor with `linux-dmabuf`.
-  The `wl_shm` path works, but is slower.
-- `eglCreateWindowSurface` fails on a GBM display: by design. GBM displays are offscreen in MobileGL.
+  server that allocates shared images and a compositor with `linux-dmabuf`
+  ([platforms.md](platforms.md#presentation-on-linux)). The `wl_shm` path works, but is slower.
+- `eglCreateWindowSurface` fails on a GBM display: by design. GBM displays are offscreen in MobileGL
+  ([platforms.md](platforms.md#linux)).
 - Replacing `libMobileGL.so` in place crashes running programs: install to a new file and rename it
   over the old one.
 

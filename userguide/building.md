@@ -2,7 +2,12 @@
 
 MobileGL builds with CMake (all platforms) and with Gradle for the Android packages. It is C++23.
 The commands below come from the project's CI workflows (`.github/workflows/test.yml` and
-`apk.yml`), which build these exact shapes.
+`apk.yml`), which build these exact shapes. What to do with the result is in the
+[setup guides](README.md#quick-start).
+
+Most builds include the *split layer*, which adds the in-process and out-of-process
+[topologies](topology.md) and the server. It is on by default in CMake and in the plugin APK, and off
+in the copy embedded in FCL ([topology.md](topology.md#split-builds)).
 
 ## Get the sources
 
@@ -54,7 +59,7 @@ git -C MobileGL config lfs.fetchexclude "*"
 The fixture files then stay pointer files, and `git status` does not report them as changed.
 
 When MobileGL is a submodule of another project (for example FCL, see
-[android-fcl.md](android-fcl.md)), do the same in the parent: run the
+[FCL-embedded library](#fcl-embedded-library)), do the same in the parent: run the
 submodule update with the variable set, then set `lfs.fetchexclude` in the submodule.
 
 ```sh
@@ -90,7 +95,7 @@ The same variable helps if cloning or adding a worktree fails while fetching LFS
 |---|---|---|
 | Linux | Clang (CI: clang 20 with lld). The test and benchmark targets require Clang. | CMake 3.22.1 or newer (CI pins **3.31.10**), Ninja, Python 3, Vulkan development files, EGL and GLES development headers (Ubuntu: `libvulkan-dev libegl-dev libgles-dev`). For the GBM module: `gbm.h` and `gbm_backend_abi.h` from your distribution's GBM development package. |
 | Android | NDK `27.3.13750724` (the version Gradle pins) | JDK 17, Gradle (CI: 8.10.2; the plugin uses Android Gradle Plugin 8.6.0), Android SDK platform 34, the SDK's CMake `3.22.1` |
-| Windows | MSVC (Visual Studio 2022). See the build status note in [windows.md](windows.md). | CMake, Python 3, Vulkan SDK |
+| Windows | MSVC (Visual Studio 2022). See the build status note under [Windows](#windows). | CMake, Python 3, Vulkan SDK |
 | macOS | Apple Clang. Not covered by CI. | CMake, Ninja, Python 3, the Vulkan loader and MoltenVK (for example from Homebrew) |
 
 The minimum Android API level is **26**. Configuring for a lower level is an error; a higher level is
@@ -99,17 +104,17 @@ yet.
 
 ## Linux
 
-Shipping-style monolith library:
+Library without the split layer (only the [monolith topology](topology.md#monolith)):
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DMOBILEGL_BUILD_TEST=OFF -DMOBILEGL_BUILD_BENCHMARK=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DMOBILEGL_BUILD_TEST=OFF -DMOBILEGL_BUILD_BENCHMARK=OFF -DMOBILEGL_BUILD_DISAGGREGATED=OFF -DMOBILEGL_BUILD_DISAGGREGATED_INPROC=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 ```
 
 ```sh
 cmake --build build --target MobileGL
 ```
 
-Split build (`inproc`, `spawn`, TCP; adds the server executable and the GBM module):
+Split build (all [topologies](topology.md); adds the server executable and the GBM module):
 
 ```sh
 cmake -S . -B build-split -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DMOBILEGL_BUILD_TEST=OFF -DMOBILEGL_BUILD_BENCHMARK=OFF -DMOBILEGL_BUILD_DISAGGREGATED=ON -DMOBILEGL_BUILD_DISAGGREGATED_INPROC=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
@@ -127,7 +132,8 @@ CMake 4.x, which refuses some submodules' old minimum versions.
 
 For an aarch64 Linux target (for example a Linux container on an Android device), cross-compile with
 your own CMake toolchain file and a sysroot of the target distribution (`--toolchain <file>`); there is
-nothing MobileGL-specific about it. Build the client with `MOBILEGL_BUILD_DISAGGREGATED=ON`.
+nothing MobileGL-specific about it. Keep the split layer on: the client of an
+[out-of-process](topology.md#out-of-process-split) setup needs it.
 
 ### Tests
 
@@ -148,12 +154,33 @@ ctest --test-dir build --output-on-failure -L unit
 GPU integration tests need `-DMOBILEGL_BUILD_INTEGRATION_TEST=ON` and a working GPU driver. Their
 label is `integration-gpu`. Do not run two `ctest` suites at the same time.
 
+## Windows
+
+> **Build status on the current branch:** building `feat/disaggregated` with MSVC 19.38
+> (Visual Studio 2022 17.8) fails with `error C2610` in `MobileGL/MG_Util/Damage/Damage.h` (a
+> defaulted `operator==`) and the same error in several Magma headers. Newer MSVC toolsets were not
+> tested. The steps below are the ones the Windows tooling in this repository uses
+> (`tools/cts/scripts/wgl_glcts_pipeline.py`); they apply once the tree builds with your compiler.
+
+You need Windows x64, Visual Studio 2022 with the Desktop C++ workload, CMake, Python 3, Git, and the
+Vulkan SDK (so that CMake's `find_package(Vulkan)` finds it). From the repository root:
+
+```powershell
+cmake -S . -B C:\mgl-build -G "Visual Studio 17 2022" -A x64 -DMOBILEGL_BUILD_TEST=OFF -DMOBILEGL_BUILD_BENCHMARK=OFF
+```
+
+```powershell
+cmake --build C:\mgl-build --config Release --target MobileGL
+```
+
+Keep the build directory path short: a full build under a deep path can exceed Windows' path length
+limit. The result is `C:\mgl-build\Release\MobileGL.dll` and `C:\mgl-build\Release\opengl32.dll`
+(with the Ninja generator, both are directly in the build directory). To use it, see
+[setup/windows.md](setup/windows.md).
+
 ## macOS
 
-On macOS, MobileGL builds as a dylib that exports the normal OpenGL, CGL and NSOpenGL entry points
-and runs them on the Magma (`DirectVulkan`) backend over MoltenVK. An application such as Minecraft
-keeps its stock GLFW/LWJGL OpenGL path, and MobileGL is injected before the application creates its
-context. This build is not covered by CI.
+This build is not covered by CI. You need Clang, Ninja, the Vulkan loader and MoltenVK.
 
 ```sh
 cmake -S . -B build-macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DMOBILEGL_BUILD_TEST=OFF -DMOBILEGL_BUILD_BENCHMARK=OFF
@@ -163,29 +190,13 @@ cmake -S . -B build-macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DMOBILEGL_BUILD_T
 cmake --build build-macos --target MobileGL
 ```
 
-Output: `build-macos/libMobileGL.dylib`.
-
-The backend is chosen at run time, not at configure time: set `MOBILEGL_BACKEND_TYPE=DirectVulkan`
-when you run the application. With Homebrew, the MoltenVK ICD is usually
-`/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json`.
-
-### Run Minecraft on macOS
-
-In a launcher such as PrismLauncher, keep the stock LWJGL/GLFW natives and set this wrapper command
-in the instance settings:
-
-```sh
-env DYLD_INSERT_LIBRARIES=/absolute/path/to/MobileGL/build-macos/libMobileGL.dylib MOBILEGL_BACKEND_TYPE=DirectVulkan VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json
-```
-
-The JVM arguments must include `-XstartOnFirstThread`.
-
-`DYLD_INSERT_LIBRARIES` must be in effect before GLFW creates its OpenGL context. If the injection
-worked, the F3 screen shows `Magma (MobileGL Core)` and the `Direct (Vulkan)` backend.
+Output: `build-macos/libMobileGL.dylib`. The backend is chosen at run time, not at configure time. To
+use it, see [setup/macos.md](setup/macos.md).
 
 ## Android: direct CMake (NDK)
 
-For embedding the library in your own app, or for the server of an app that hosts one:
+For embedding the library in your own app, or for the server of an app that hosts one
+([server.md](server.md#embedding-the-server-in-your-own-apk)):
 
 ```sh
 cmake -S . -B build-android -G Ninja -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release -DMOBILEGL_BUILD_DISAGGREGATED=ON -DMOBILEGL_BUILD_DISAGGREGATED_INPROC=ON
@@ -197,9 +208,8 @@ cmake --build build-android --target MobileGL MobileGLServer
 
 Tests and benchmarks are always off on Android. Package `libMobileGL.so` (and, if you run the
 offscreen server, `libMobileGLServer.so`) under the APK's `lib/arm64-v8a/`. `libMobileGLServer.so`
-is an executable with a library name, because that is the only place in an APK from which Android
-lets an app run executables. Extract native libraries at install time
-(`useLegacyPackaging = true`) so it exists on disk.
+is an executable ([server.md](server.md#the-server-executable)); extract native libraries at install
+time (`useLegacyPackaging = true`) so it exists on disk.
 
 ## Android plugin APK
 
@@ -231,6 +241,9 @@ gradle -p android-plugin :app:assemblePluginDebug -Pmobilegl.buildDisaggregated=
 
 Its file is also named `MobileGL-plugin-release-<git-hash>.apk`, but it is in `.../apk/plugin/debug/`.
 
+`assembleTraceRelease` builds the trace flavor, a development APK
+([platforms.md](platforms.md#the-renderer-plugin-apk)).
+
 ### Signing
 
 A release APK is signed only when `android-plugin/keystore.jks` exists **and** the environment
@@ -243,9 +256,24 @@ apksigner sign --ks my-release.jks --out MobileGL-plugin-signed.apk MobileGL-plu
 
 ### FCL-embedded library
 
-When MobileGL is a module of an FCL build (see [android-fcl.md](android-fcl.md)), FCL's Gradle build
-compiles it. The same `mobilegl.*` properties apply when passed to FCL's Gradle; the differences from
-the plugin are in the table below.
+The FCL source tree can carry MobileGL as a git submodule and Gradle module; FCL's Gradle build then
+compiles it into the launcher APK ([setup/android-fcl.md](setup/android-fcl.md)):
+
+| Where (in FCL) | What |
+|---|---|
+| `.gitmodules` | submodule `MobileGL` -> `https://github.com/MobileGL-Dev/MobileGL.git` |
+| `settings.gradle.kts` | `include(":MobileGL")` |
+| `FCLauncher/build.gradle.kts` | `implementation(project(":MobileGL"))` |
+
+MobileGL's `build.gradle` detects that it is not the standalone plugin build (the root project is not
+`MobileGLPlugin`) and then builds arm64-v8a only, without the split layer (so there is no
+`libMobileGLServer.so`), and with ThinLTO and `-O3` unless you pass `-Pmobilegl.enableLto=OFF`. It
+uses NDK `27.3.13750724` and the Android SDK's CMake `3.22.1`.
+
+Prepare MobileGL's sources inside the FCL checkout as in [Get the sources](#get-the-sources) (run the
+submodule update in FCL itself), then build FCL as its own documentation describes. The `mobilegl.*`
+properties below apply when passed to FCL's Gradle (for example
+`-Pmobilegl.logLevel=MOBILEGL_LOG_LEVEL_DEBUG`); the differences from the plugin are in the table.
 
 ## Gradle properties
 
@@ -254,7 +282,7 @@ Pass with `-P<name>=<value>`. Some can also come from an environment variable.
 | Property | Env fallback | Default | Effect |
 |---|---|---|---|
 | `mobilegl.enableLto` | `MOBILEGL_ENABLE_LTO` | `ON` | ThinLTO and `-O3` for the native library. `OFF` builds faster. |
-| `mobilegl.buildDisaggregated` | `MOBILEGL_BUILD_DISAGGREGATED` | plugin: `ON`; FCL-embedded: `OFF` | Build the split layer and the server. In the plugin, passing it explicitly as `ON` also adds `MOBILEGL_TRANSPORT=inproc` to the launcher environment. |
+| `mobilegl.buildDisaggregated` | `MOBILEGL_BUILD_DISAGGREGATED` | plugin: `ON`; FCL-embedded: `OFF` | Build the split layer ([topology.md](topology.md#split-builds)) and the server. In the plugin, passing it explicitly as `ON` also adds `MOBILEGL_TRANSPORT=inproc` to the launcher environment. |
 | `mobilegl.buildDisaggregatedInproc` | `MOBILEGL_BUILD_DISAGGREGATED_INPROC` | follows `mobilegl.buildDisaggregated` | Implies the above; the same launcher-environment effect. |
 | `mobilegl.abis` | `MOBILEGL_ABIS` | `arm64-v8a` | Comma-separated ABIs, or `all` (= `arm64-v8a,x86_64`). Plugin only; the FCL-embedded build is always arm64-v8a. |
 | `mobilegl.logLevel` | `MOBILEGL_LOG_ACTIVE_LEVEL` | `MOBILEGL_LOG_LEVEL_INFO` | Lowest log level compiled in: `MOBILEGL_LOG_LEVEL_DEBUG`, `_INFO`, `_WARN`, `_ERROR`, `_FATAL` |
@@ -270,8 +298,8 @@ all read the `MOBILEGL_BUILD_DISAGGREGATED` and `MOBILEGL_BUILD_DISAGGREGATED_IN
 
 | Option | Default | Effect |
 |---|---|---|
-| `MOBILEGL_BUILD_DISAGGREGATED` | `OFF` | Build the split layer (`inproc`, `spawn`, TCP), the server executable `libMobileGLServer.so` (not on Windows) and, on Linux, the shared-image API and `mobilegl_gbm.so`. Needs the `3rdparty/flatbuffers` submodule; without it the option is turned off with a warning. |
-| `MOBILEGL_BUILD_DISAGGREGATED_INPROC` | `OFF` | Implies `MOBILEGL_BUILD_DISAGGREGATED`. CI and Gradle set both. |
+| `MOBILEGL_BUILD_DISAGGREGATED` | `ON` | Build the split layer ([topology.md](topology.md#split-builds)), the server executable `libMobileGLServer.so` (not on Windows) and, on Linux, the shared-image API and `mobilegl_gbm.so`. Needs the `3rdparty/flatbuffers` submodule; without it the option is turned off with a warning. |
+| `MOBILEGL_BUILD_DISAGGREGATED_INPROC` | `ON` | Implies `MOBILEGL_BUILD_DISAGGREGATED`. CI and Gradle set both. |
 | `MOBILEGL_ENABLE_LTO` | `OFF` | ThinLTO (or the compiler's IPO) plus `-O3`, section garbage collection and identical-code folding. Gradle turns it on. |
 | `MOBILEGL_FORCE_RELEASE_OPT` | `ON` | Apply the `MOBILEGL_ENABLE_LTO` flags in Debug builds too. Has no effect without `MOBILEGL_ENABLE_LTO=ON`. |
 | `MOBILEGL_LOG_ACTIVE_LEVEL` | `MOBILEGL_LOG_LEVEL_INFO` | Lowest log level compiled in |
@@ -286,11 +314,11 @@ all read the `MOBILEGL_BUILD_DISAGGREGATED` and `MOBILEGL_BUILD_DISAGGREGATED_IN
 
 | Build | Files |
 |---|---|
-| Linux | `libMobileGL.so`, `libMobileGL_s.a`, symlinks `libEGL.so`, `libEGL.so.1`, `libGL.so`, `libGL.so.1`, `libGLX_mobilegl.so.0`; split: `libMobileGLServer.so`, `MobileGL/MG_Gbm/mobilegl_gbm.so` |
+| Linux | `libMobileGL.so`, `libMobileGL_s.a`; symlinks to the library for direct loading and for glvnd's GLX vendor naming: `libEGL.so`, `libEGL.so.1`, `libGL.so`, `libGL.so.1`, `libGLX_mobilegl.so.0`; split: `libMobileGLServer.so` (the server executable), `MobileGL/MG_Gbm/mobilegl_gbm.so` (GBM backend, only if `gbm.h` and `gbm_backend_abi.h` are installed) |
 | Windows | `MobileGL.dll`, `opengl32.dll` (a copy), `MobileGL_s.lib` |
 | macOS | `libMobileGL.dylib` |
 | Android (CMake) | `libMobileGL.so`; split: `libMobileGLServer.so` |
 | Android (Gradle) | `MobileGL-plugin-release-<hash>.apk` (plugin flavor), `MobileGL-plugin-trace-release-<hash>.apk` (trace flavor, development only) |
 
-Client and server talk only if they come from the same source revision (the wire layout must match;
-for a different build of a compatible wire, the client logs a warning). Build both ends from one commit.
+For an out-of-process setup, build client and server from one commit
+([topology.md](topology.md#which-server-the-client-uses)).
