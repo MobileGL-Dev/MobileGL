@@ -64,96 +64,12 @@ Refer to each component's repository for exact license texts. Any bundled third-
 
 ## Build Instructions
 
-We currently provide **no releases** and **no precompiled binaries**.  
-If you want to try the project right now, you’ll need to build it yourself:
+We currently provide **no releases** and **no precompiled binaries**. To try MobileGL, build it from
+source with [userguide/building.md](userguide/building.md). It covers getting the sources, the
+toolchains, the Linux, macOS and Android builds, and the build options.
 
-1. Clone the repository:
-
-   ```sh
-   git clone https://github.com/MobileGL-Dev/MobileGL.git
-   ```
-
-2. Initialize and update all submodules recursively:
-
-   ```sh
-   git submodule update --init --recursive
-   ```
-
-3. Follow glslang’s own documentation for its required initiation.
-
-4. Configure and build the project with CMake:
-
-   ```sh
-   cmake -B build
-   cmake --build build
-   ```
-   
-   or do it in a modern way:
-   
-   ```sh
-   cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-   cmake --build build
-   ```
-   
-   Alternatively, you can use platform-specific build commands as needed.
-
-### Build For macOS
-
-On macOS, MobileGL can be built as a dylib that exposes the normal OpenGL/CGL/NSOpenGL entry points and routes them to the `DirectVulkan` backend. This is useful for running applications such as Minecraft through their stock GLFW/LWJGL OpenGL path while MobileGL is injected before context creation.
-
-Prerequisites:
-
-* macOS with Clang and Ninja.
-* Vulkan loader and MoltenVK installed. With Homebrew, the MoltenVK ICD is commonly located at `/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json`.
-
-Configure and build:
-
-```sh
-cmake -S . -B build-macos-magma \
-  -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DMOBILEGL_BACKEND_TYPE=DirectVulkan \
-  -DMOBILEGL_BUILD_TEST=OFF \
-  -DMOBILEGL_BUILD_BENCHMARK=OFF
-
-cmake --build build-macos-magma --target MobileGL -j8
-```
-
-The dylib will be generated at:
-
-```sh
-build-macos-magma/libMobileGL.dylib
-```
-
-To run Minecraft by MobileGL from a launcher like PrismLauncher, keep the stock LWJGL/GLFW natives and add a wrapper command to the instance settings:
-
-```sh
-env DYLD_INSERT_LIBRARIES=/absolute/path/to/MobileGL/build-macos-magma/libMobileGL.dylib MOBILEGL_BACKEND_TYPE=DirectVulkan VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json
-```
-
-Also make sure the JVM arguments include:
-
-```sh
--XstartOnFirstThread
-```
-
-`DYLD_INSERT_LIBRARIES` must be active before GLFW creates its OpenGL context. After startup, the Minecraft F3 screen should report MobileGL and the `Direct (Vulkan)` backend if the injection worked.
-
-## Build Options
-
-| Option                       | Description                                           | Default |
-|------------------------------| ----------------------------------------------------- | ------- |
-| `MOBILEGL_BUILD_TEST`        | Build MobileGL tests (requires Clang)                 | ON      |
-| `MOBILEGL_BUILD_BENCHMARK`   | Build MobileGL benchmarks (requires Clang)            | ON      |
-| `MOBILEGL_ENABLE_LTO`        | ThinLTO (or the compiler's IPO) plus `-O3` and the release optimization flags. The Gradle (Android) build turns it on by default; pass `-Pmobilegl.enableLto=OFF` to disable it | OFF     |
-| `MOBILEGL_FORCE_RELEASE_OPT` | Also apply the `MOBILEGL_ENABLE_LTO` flags in Debug builds. Has no effect unless `MOBILEGL_ENABLE_LTO=ON` | ON      |
-| `MOBILEGL_ENABLE_TRACY`      | Enable Tracy profiler for performance analysis        | OFF     |
-
-   **Notes:**
-
-* The project requires C++23.
-* `MG_Test` and `MG_Benchmark` can only be built with Clang, not GCC. To enforce Clang, add `-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++` to your command.
-* On Android, tests and benchmarks are always disabled.
+The files in Git LFS (about 930 MB) are test fixtures only. If you do not run the tests, skip them:
+see [Skip the Git LFS test fixtures](userguide/building.md#skip-the-git-lfs-test-fixtures).
 
 ## Environment Variables
 

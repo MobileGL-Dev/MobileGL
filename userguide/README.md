@@ -62,7 +62,7 @@ frame. It exists for sharing one GPU-owning server between processes, sandboxes 
 | Android (plugin APK) | yes | yes | yes | yes | yes, offscreen or on-screen |
 | Linux (glibc) | experimental | yes | yes | yes | yes, offscreen only |
 | Windows (WGL) | yes, but see the build note in [windows.md](windows.md) | not supported | not supported | not supported | no |
-| macOS / iOS | the code exists (CGL and NSOpenGL frontends); not covered by CI and not verified for this guide. The project README describes the macOS build. | | | | |
+| macOS / iOS | the code exists (CGL and NSOpenGL frontends); not covered by CI and not verified for this guide. [building.md](building.md#macos) describes the macOS build. | | | | |
 
 ## How to tell MobileGL is active
 
@@ -83,6 +83,6 @@ frame. It exists for sharing one GPU-owning server between processes, sandboxes 
 | [android-plugin.md](android-plugin.md) | The renderer plugin APK: install, `inproc`, the render server, windowed out-of-process rendering, TCP, same-device external programs, embedding the server in your own APK |
 | [linux.md](linux.md) | Linux library: glvnd EGL/GLX vendor, GBM backend, `/etc/mobilegl/client.conf`, the server, TCP |
 | [windows.md](windows.md) | WGL `opengl32.dll` drop-in |
-| [building.md](building.md) | Toolchains, CMake options, Gradle properties, artifacts |
+| [building.md](building.md) | Getting the sources (and skipping the Git LFS test fixtures), toolchains, the Linux, macOS and Android builds, CMake options, Gradle properties, artifacts |
 | [configuration.md](configuration.md) | User-facing `MOBILEGL_*` settings and where they can be set |
 | [troubleshooting.md](troubleshooting.md) | Logs, common failures and their fixes |

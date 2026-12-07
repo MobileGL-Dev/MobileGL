@@ -6,6 +6,9 @@ The commands below come from the project's CI workflows (`.github/workflows/test
 
 ## Get the sources
 
+If you only build and do not run the trace-replay tests, skip the Git LFS download: read
+[Skip the Git LFS test fixtures](#skip-the-git-lfs-test-fixtures) before you clone.
+
 ```sh
 git clone https://github.com/MobileGL-Dev/MobileGL.git
 ```
@@ -22,8 +25,64 @@ cd MobileGL/3rdparty/glslang && python3 update_glslang_sources.py
 
 Without this step, configuring fails with a message that SPIR-V tools were not found.
 
-Large trace fixtures in the repository are stored with Git LFS. You do not need them to build. If
-cloning or adding a worktree fails while fetching them, set `GIT_LFS_SKIP_SMUDGE=1`.
+### Skip the Git LFS test fixtures
+
+Every file the repository stores in Git LFS is a test fixture: the captured traces and reference
+images of the trace-replay tests, all under `tools/trace_replay/fixtures/` (about 930 MB). The build
+does not read any of them. If you do not run the trace-replay tests, do not download them.
+
+Clone with `GIT_LFS_SKIP_SMUDGE=1`. Git then writes the small LFS pointer files instead of the
+fixtures:
+
+```sh
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/MobileGL-Dev/MobileGL.git
+```
+
+In PowerShell, set the variable first; it stays set in that window, so remove it afterwards:
+
+```powershell
+$env:GIT_LFS_SKIP_SMUDGE = "1"; git clone https://github.com/MobileGL-Dev/MobileGL.git; Remove-Item Env:GIT_LFS_SKIP_SMUDGE
+```
+
+The variable covers only that one command. A later `git pull` or `git checkout` that changes a
+fixture would download it again, so also tell this clone never to fetch LFS files:
+
+```sh
+git -C MobileGL config lfs.fetchexclude "*"
+```
+
+The fixture files then stay pointer files, and `git status` does not report them as changed.
+
+When MobileGL is a submodule of another project (for example FCL, see
+[android-fcl.md](android-fcl.md)), do the same in the parent: run the
+submodule update with the variable set, then set `lfs.fetchexclude` in the submodule.
+
+```sh
+GIT_LFS_SKIP_SMUDGE=1 git submodule update --init --recursive
+```
+
+```sh
+git -C MobileGL config lfs.fetchexclude "*"
+```
+
+If you later need the fixtures of one trace-replay case, pull only those files from inside the
+MobileGL checkout. `--exclude=""` overrides the `lfs.fetchexclude` setting for this one command:
+
+```sh
+git lfs pull --include="tools/trace_replay/fixtures/<case>.*" --exclude=""
+```
+
+To go back to downloading all fixtures, remove the setting and pull, also from inside the checkout:
+
+```sh
+git config --unset lfs.fetchexclude
+```
+
+```sh
+git lfs pull
+```
+
+The same variable helps if cloning or adding a worktree fails while fetching LFS files.
 
 ## Toolchains
 
@@ -32,6 +91,7 @@ cloning or adding a worktree fails while fetching them, set `GIT_LFS_SKIP_SMUDGE
 | Linux | Clang (CI: clang 20 with lld). The test and benchmark targets require Clang. | CMake 3.22.1 or newer (CI pins **3.31.10**), Ninja, Python 3, Vulkan development files, EGL and GLES development headers (Ubuntu: `libvulkan-dev libegl-dev libgles-dev`). For the GBM module: `gbm.h` and `gbm_backend_abi.h` from your distribution's GBM development package. |
 | Android | NDK `27.3.13750724` (the version Gradle pins) | JDK 17, Gradle (CI: 8.10.2; the plugin uses Android Gradle Plugin 8.6.0), Android SDK platform 34, the SDK's CMake `3.22.1` |
 | Windows | MSVC (Visual Studio 2022). See the build status note in [windows.md](windows.md). | CMake, Python 3, Vulkan SDK |
+| macOS | Apple Clang. Not covered by CI. | CMake, Ninja, Python 3, the Vulkan loader and MoltenVK (for example from Homebrew) |
 
 The minimum Android API level is **26**. Configuring for a lower level is an error; a higher level is
 allowed, but the code must not use newer APIs. A separate API 29 build is planned and not available
@@ -87,6 +147,41 @@ ctest --test-dir build --output-on-failure -L unit
 
 GPU integration tests need `-DMOBILEGL_BUILD_INTEGRATION_TEST=ON` and a working GPU driver. Their
 label is `integration-gpu`. Do not run two `ctest` suites at the same time.
+
+## macOS
+
+On macOS, MobileGL builds as a dylib that exports the normal OpenGL, CGL and NSOpenGL entry points
+and runs them on the Magma (`DirectVulkan`) backend over MoltenVK. An application such as Minecraft
+keeps its stock GLFW/LWJGL OpenGL path, and MobileGL is injected before the application creates its
+context. This build is not covered by CI.
+
+```sh
+cmake -S . -B build-macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DMOBILEGL_BUILD_TEST=OFF -DMOBILEGL_BUILD_BENCHMARK=OFF
+```
+
+```sh
+cmake --build build-macos --target MobileGL
+```
+
+Output: `build-macos/libMobileGL.dylib`.
+
+The backend is chosen at run time, not at configure time: set `MOBILEGL_BACKEND_TYPE=DirectVulkan`
+when you run the application. With Homebrew, the MoltenVK ICD is usually
+`/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json`.
+
+### Run Minecraft on macOS
+
+In a launcher such as PrismLauncher, keep the stock LWJGL/GLFW natives and set this wrapper command
+in the instance settings:
+
+```sh
+env DYLD_INSERT_LIBRARIES=/absolute/path/to/MobileGL/build-macos/libMobileGL.dylib MOBILEGL_BACKEND_TYPE=DirectVulkan VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json
+```
+
+The JVM arguments must include `-XstartOnFirstThread`.
+
+`DYLD_INSERT_LIBRARIES` must be in effect before GLFW creates its OpenGL context. If the injection
+worked, the F3 screen shows `Magma (MobileGL Core)` and the `Direct (Vulkan)` backend.
 
 ## Android: direct CMake (NDK)
 
@@ -193,6 +288,7 @@ all read the `MOBILEGL_BUILD_DISAGGREGATED` and `MOBILEGL_BUILD_DISAGGREGATED_IN
 |---|---|
 | Linux | `libMobileGL.so`, `libMobileGL_s.a`, symlinks `libEGL.so`, `libEGL.so.1`, `libGL.so`, `libGL.so.1`, `libGLX_mobilegl.so.0`; split: `libMobileGLServer.so`, `MobileGL/MG_Gbm/mobilegl_gbm.so` |
 | Windows | `MobileGL.dll`, `opengl32.dll` (a copy), `MobileGL_s.lib` |
+| macOS | `libMobileGL.dylib` |
 | Android (CMake) | `libMobileGL.so`; split: `libMobileGLServer.so` |
 | Android (Gradle) | `MobileGL-plugin-release-<hash>.apk` (plugin flavor), `MobileGL-plugin-trace-release-<hash>.apk` (trace flavor, development only) |
 
