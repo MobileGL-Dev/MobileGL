@@ -33,6 +33,23 @@ namespace MobileGL::MG_Util::SelfTest {
     using namespace DriverPostDetail;
 
     namespace {
+        // What gl_InstanceID holds in a native indirect draw whose command carries a non-zero
+        // baseInstance (ProbeIndirectBaseInstance), and how a non-conforming answer is corrected.
+        void ReportIndirectInstanceId(ReportBuilder& builder, const MG_External::GLESCapabilities& caps) {
+            if (!caps.IndirectDrawInstanceIdIncludesBaseInstance) {
+                builder.Pass("Indirect gl_InstanceID semantics", "conforming (zero-based)");
+                return;
+            }
+            String detail = "includes the command's baseInstance, which is not what GL promises; MobileGL's "
+                            "shader rewrite subtracts it back out so gl_InstanceID stays zero-based. The "
+                            "subtracted value comes from the CPU copy of the commands, so a baseInstance "
+                            "written on the GPU is seen as of its last upload";
+            detail += caps.MaxVertexShaderStorageBlocks >= 1
+                          ? "; a shader that also reads gl_BaseInstance takes it from the command buffer instead"
+                          : "; this driver has no vertex-stage storage blocks to read the command buffer with";
+            builder.Warn("Indirect gl_InstanceID semantics", detail);
+        }
+
         void EvaluateGlesChecklist(ReportBuilder& builder, const MG_External::GLESCapabilities& caps,
                                    const MG_External::GLESFunctionsTable& glesFuncs) {
             const Int major = caps.GLESVersion.Major;
@@ -383,14 +400,7 @@ namespace MobileGL::MG_Util::SelfTest {
                     "The driver compiles ESSL on the calling thread. MobileGL translates shaders in parallel.");
             }
 
-            if (caps.IndirectDrawInstanceIdIncludesBaseInstance) {
-                builder.Warn("Indirect gl_InstanceID semantics",
-                             "includes baseInstance (ANGLE-style), which is not what GL promises; "
-                             "MobileGL's shader rewrite subtracts it back out so gl_InstanceID stays "
-                             "zero-based and instanced indirect draws index their arrays correctly");
-            } else {
-                builder.Pass("Indirect gl_InstanceID semantics", "conforming (zero-based)");
-            }
+            ReportIndirectInstanceId(builder, caps);
 
             builder.DriverReported("Backend driver reported GL_VENDOR", caps.GLESVendorString);
             builder.DriverReported("Backend driver reported GL_RENDERER", caps.GLESRendererString);

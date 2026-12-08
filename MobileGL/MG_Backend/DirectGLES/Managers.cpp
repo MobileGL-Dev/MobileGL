@@ -353,6 +353,49 @@ namespace MobileGL::MG_Backend::DirectGLES {
                                          String("uniform highp int ") + BASE_INSTANCE_UNIFORM_NAME + ";");
     }
 
+    // Where a declaration can go so that it follows the #version line and every directive after
+    // it (#extension has to precede all other tokens) and precedes the first use: the end of the
+    // run of blank and directive lines that follows #version, never inside a conditional block.
+    static SizeT EndOfDirectivePreamble(const String& source) {
+        SizeT lineStart = source.find("#version");
+        if (lineStart == String::npos) return 0;
+        SizeT insertPos = 0;
+        Int conditionalDepth = 0;
+        while (lineStart < source.size()) {
+            const SizeT newline = source.find('\n', lineStart);
+            const SizeT lineEnd = newline == String::npos ? source.size() : newline + 1;
+            const SizeT first = source.find_first_not_of(" \t\r\n", lineStart);
+            const Bool blank = first == String::npos || first >= lineEnd;
+            if (!blank && source[first] != '#') break;
+            if (!blank && source.compare(first, 3, "#if") == 0) ++conditionalDepth;
+            if (!blank && source.compare(first, 6, "#endif") == 0) --conditionalDepth;
+            if (conditionalDepth == 0 && !blank) insertPos = lineEnd;
+            lineStart = lineEnd;
+        }
+        return insertPos;
+    }
+
+    // gl_InstanceID on a driver whose native indirect draws add the command's baseInstance to it
+    // (IndirectDrawInstanceIdIncludesBaseInstance), for every vertex shader the command-buffer
+    // rebase in PromoteDrawParameterGlobalsToUniforms did not cover: a shader that does not read
+    // gl_BaseInstance, or any shader where the vertex stage has no storage block. The native
+    // indirect executors write the command's baseInstance to mg_InstanceIDBias per command from
+    // the CPU copy of the commands, and every other draw leaves it at zero, which is also what a
+    // uniform starts at. A command written on the GPU is therefore seen as of its last upload.
+    static String RebaseInstanceIdByUniform(String source) {
+        if (!g_GLESCapabilities.IndirectDrawInstanceIdIncludesBaseInstance ||
+            source.find(ZERO_BASED_INSTANCE_ID_NAME) != String::npos) {
+            return source;
+        }
+        String replaced = ReplaceIdentifier(source, "gl_InstanceID", ZERO_BASED_INSTANCE_ID_NAME);
+        if (replaced == source) return source;
+        String machinery = String("uniform highp int ") + INSTANCE_ID_BIAS_UNIFORM_NAME + ";\n";
+        machinery += String("#define ") + ZERO_BASED_INSTANCE_ID_NAME + " (gl_InstanceID - " +
+                     INSTANCE_ID_BIAS_UNIFORM_NAME + ")\n";
+        replaced.insert(EndOfDirectivePreamble(replaced), machinery);
+        return replaced;
+    }
+
     // The LowerDrawParametersPass demotes gl_DrawID / gl_BaseInstance / gl_BaseVertex to plain
     // Private globals (mg_DrawID / mg_BaseInstanceLowered / mg_BaseVertex); SPIRV-Cross then
     // emits them as ordinary global declarations. mg_DrawID / mg_BaseVertex become uniforms fed
@@ -398,20 +441,6 @@ namespace MobileGL::MG_Backend::DirectGLES {
             if (pos == String::npos) {
                 continue;
             }
-            // On drivers where native indirect draws leak the command's baseInstance into
-            // gl_InstanceID (ANGLE-on-Vulkan; IndirectDrawInstanceIdIncludesBaseInstance),
-            // rebase gl_InstanceID back to zero during those draws so shaders computing
-            // gl_BaseInstance + gl_InstanceID don't add the base twice. Scoped to shaders
-            // using gl_BaseInstance: only they take the native indirect SSBO machinery.
-            const Bool rebaseInstanceId = g_GLESCapabilities.IndirectDrawInstanceIdIncludesBaseInstance &&
-                                          source.find("gl_InstanceID") != String::npos;
-            if (rebaseInstanceId) {
-                source = ReplaceIdentifier(source, "gl_InstanceID", ZERO_BASED_INSTANCE_ID_NAME);
-                pos = source.find(declaration); // the declaration contains no gl_InstanceID
-            }
-            const Int paramsBinding = g_GLESCapabilities.MaxShaderStorageBufferBindings > 0
-                                          ? g_GLESCapabilities.MaxShaderStorageBufferBindings - 1
-                                          : 0;
             // The whole indirect half of this machinery is a storage block read from the VERTEX
             // stage, and a storage block in the vertex stage is optional in both APIs: the
             // minimum for GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS is 0 (GL 4.6 table 23.64, ES 3.2
@@ -422,6 +451,21 @@ namespace MobileGL::MG_Backend::DirectGLES {
             // the driver's, the application never learns: every draw with that program silently
             // renders nothing. Dropping just the indirect half costs strictly less.
             const Bool canReadIndirectParamsFromVertexStage = CanUseVertexStageStorageBlock();
+            // On drivers where native indirect draws leak the command's baseInstance into
+            // gl_InstanceID (IndirectDrawInstanceIdIncludesBaseInstance), rebase gl_InstanceID
+            // back to zero during those draws so shaders computing gl_BaseInstance +
+            // gl_InstanceID don't add the base twice. Here the base comes from the command
+            // buffer view; RebaseInstanceIdByUniform covers the shaders that have no view.
+            const Bool rebaseInstanceId = canReadIndirectParamsFromVertexStage &&
+                                          g_GLESCapabilities.IndirectDrawInstanceIdIncludesBaseInstance &&
+                                          source.find("gl_InstanceID") != String::npos;
+            if (rebaseInstanceId) {
+                source = ReplaceIdentifier(source, "gl_InstanceID", ZERO_BASED_INSTANCE_ID_NAME);
+                pos = source.find(declaration); // the declaration contains no gl_InstanceID
+            }
+            const Int paramsBinding = g_GLESCapabilities.MaxShaderStorageBufferBindings > 0
+                                          ? g_GLESCapabilities.MaxShaderStorageBufferBindings - 1
+                                          : 0;
             String machinery;
             if (source.find(String("uniform highp int ") + BASE_INSTANCE_UNIFORM_NAME + ";") == String::npos) {
                 machinery += String("uniform highp int ") + BASE_INSTANCE_UNIFORM_NAME + ";\n";
@@ -444,12 +488,6 @@ namespace MobileGL::MG_Backend::DirectGLES {
                              "declared in the vertex stage. Dropping indirect baseInstance support: non-indirect "
                              "draws are correct, indirect draws will see a stale per-command baseInstance.",
                              g_GLESCapabilities.MaxVertexShaderStorageBlocks, INDIRECT_PARAMS_BLOCK_NAME);
-                if (rebaseInstanceId) {
-                    // Without the block there is no per-command baseInstance to subtract, and
-                    // the uniform is the same value the define below resolves to, so rebasing
-                    // by it would cancel the base out of gl_InstanceID twice.
-                    machinery += String("#define ") + ZERO_BASED_INSTANCE_ID_NAME + " gl_InstanceID\n";
-                }
                 machinery += String("#define ") + BASE_INSTANCE_LOWERED_NAME + " (" + BASE_INSTANCE_UNIFORM_NAME + ")";
                 source.replace(pos, declaration.size(), machinery);
                 break;
@@ -468,7 +506,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             source.replace(pos, declaration.size(), machinery);
             break;
         }
-        return source;
+        return RebaseInstanceIdByUniform(std::move(source));
     }
 
     // ---- gl_ViewportIndex routing emulation, ESSL half ---------------------------------------

@@ -2846,6 +2846,10 @@ namespace MobileGL::MG_Backend::DirectGLES {
             // P8-C: same for the gl_BaseInstance uniform - which an indirect draw feeds from the
             // command on the CPU only when the mg_IndirectParams view is absent.
             Bool ReadsBaseInstance() const { return m_baseInstanceUniformLocation >= 0; }
+            // The gl_InstanceID rebase for drivers whose native indirect draws add the command's
+            // baseInstance to it (RebaseInstanceIdByUniform): the value to subtract, per command.
+            void SetInstanceIDBias(Uint32 baseInstance) const;
+            Bool ReadsInstanceIDBias() const { return m_instanceIdBiasUniformLocation >= 0; }
             // Which viewport indices the next draw's fragments may keep, one bit each. Written
             // once per replay pass; see ForEachViewportRoutingPass.
             void SetViewportPassMask(Uint32 indexMask) const;
@@ -2999,6 +3003,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             Int m_drawIdUniformLocation = -1;
             Int m_baseVertexUniformLocation = -1;
             Int m_baseInstanceWordIndexUniformLocation = -1;
+            Int m_instanceIdBiasUniformLocation = -1;
             Int m_viewportPassMaskUniformLocation = -1;
             Int m_indirectParamsBinding = -1;
             Uint32 m_snormFallbackClampOutputMask = 0;

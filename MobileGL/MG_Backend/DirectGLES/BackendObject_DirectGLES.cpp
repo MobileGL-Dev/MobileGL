@@ -1680,7 +1680,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // ARB_base_instance also defines the last word of an indirect command. Direct calls are
         // emulated on every Espryt device, but a native indirect draw shifts divisor attributes
         // only through the driver: GL_EXT_base_instance, or the reserved word honored anyway
-        // (ProbeIndirectBaseInstanceShiftsInstancedFetch). Without either, do not promise it.
+        // (ProbeIndirectBaseInstance). Without either, do not promise it.
         if (drawIndirectSupported && nonZeroIndirectBaseInstanceSupported) {
             extensions.push_back(E_GL_ARB_base_instance);
         }

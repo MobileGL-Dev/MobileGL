@@ -1332,16 +1332,15 @@ namespace MobileGL {
             // IsAngleLlvmpipeRenderer combined with the MOBILEGL_ESPRYT_AVOID_EXPLICIT_LOD_BIAS
             // feature toggle: LOD-bias emulation should not touch explicit-LOD lookups.
             Bool AvoidExplicitLodBias = false;
-            // True when indirect draws leak the command's baseInstance word ("reserved,
-            // must be zero" in unextended ES) into gl_InstanceID. Conforming ES drivers
-            // keep gl_InstanceID zero-based; ANGLE's Vulkan backend hands the command
-            // straight to vkCmdDraw*Indirect and compiles gl_InstanceID to SPIR-V
-            // InstanceIndex, which includes firstInstance.
+            // True when indirect draws add the command's baseInstance word ("reserved, must be
+            // zero" in unextended ES) to gl_InstanceID, which GL keeps zero-based. Mali's ES
+            // driver does, and so does ANGLE's Vulkan backend, which hands the command to
+            // vkCmdDraw*Indirect and compiles gl_InstanceID to SPIR-V InstanceIndex.
             Bool IndirectDrawInstanceIdIncludesBaseInstance = false;
             // True when a natively executed indirect draw applies the command's baseInstance
             // word to instanced (divisor != 0) attribute fetch even without GL_EXT_base_instance.
-            // Adreno's ES driver does; a driver that ignores the reserved word leaves every
-            // command reading the first instance's attributes.
+            // Adreno's and Mali's ES drivers do; a driver that ignores the reserved word leaves
+            // every command reading the first instance's attributes.
             Bool IndirectDrawBaseInstanceShiftsInstancedFetch = false;
             // True when an inter-stage interface BLOCK carrying an explicit layout(location=)
             // actually delivers its payload across a tessellation or geometry boundary. The
@@ -1496,11 +1495,6 @@ namespace MobileGL {
             const MG_External::EGLFunctionsTable& funcs);
         Bool FillInGLESCapabilities(MG_External::GLESCapabilities& caps,
                                     const MG_External::GLESFunctionsTable& glesFuncs);
-        // Detects whether indirect draws leak the command's baseInstance word into
-        // gl_InstanceID (see Loader.cpp). Called by FillInGLESCapabilities; exposed
-        // so MG_Test can drive it against a fake GLES functions table.
-        Bool ProbeIndirectInstanceIdIncludesBaseInstance(const MG_External::GLESCapabilities& caps,
-                                                         const MG_External::GLESFunctionsTable& glesFuncs);
         // Whether DirectGLES gives a non-zero baseInstance in an indirect command its full meaning:
         // gl_BaseInstance is fed by MobileGL itself, and the instanced fetch has to come from the
         // driver, either through GL_EXT_base_instance or through the native indirect draw.

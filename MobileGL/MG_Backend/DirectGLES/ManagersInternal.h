@@ -76,6 +76,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
     constexpr const char* DRAW_ID_UNIFORM_NAME = "mg_DrawID";
     constexpr const char* BASE_VERTEX_UNIFORM_NAME = "mg_BaseVertex";
     constexpr const char* BASE_INSTANCE_WORD_INDEX_UNIFORM_NAME = "mg_BaseInstanceWordIndex";
+    constexpr const char* INSTANCE_ID_BIAS_UNIFORM_NAME = "mg_InstanceIDBias";
     constexpr const char* INDIRECT_PARAMS_BLOCK_NAME = "mg_IndirectParams";
 
     Bool ViewportArrayEmulationEnabled();

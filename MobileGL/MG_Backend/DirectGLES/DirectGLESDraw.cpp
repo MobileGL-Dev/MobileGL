@@ -324,10 +324,10 @@ namespace MobileGL::MG_Backend::DirectGLES {
 
     // Whether a native indirect multi-draw can go to the driver as one glMulti*IndirectEXT call
     // instead of one glDraw*Indirect per command. The per-command loop exists to feed each command
-    // its own emulated gl_DrawID, gl_BaseVertex and gl_BaseInstance; a program that reads none of
-    // them sees no difference, exactly as the synthesized MultiIndirect tier of glMultiDrawElements
-    // assumes (MultiDraw.cpp). MOBILEGL_ESPRYT_MULTIDRAW_MODE forcing a per-sub-draw tier keeps the
-    // loop here too.
+    // its own emulated gl_DrawID, gl_BaseVertex and gl_BaseInstance and its gl_InstanceID rebase; a
+    // program that takes none of them sees no difference, exactly as the synthesized MultiIndirect
+    // tier of glMultiDrawElements assumes (MultiDraw.cpp). MOBILEGL_ESPRYT_MULTIDRAW_MODE forcing a
+    // per-sub-draw tier keeps the loop here too.
     static Bool CanBatchNativeIndirectCommands(GLsizei drawcount) {
         using MG_Config::GLESMultiDrawMode;
         if (drawcount <= 1 ||
@@ -341,15 +341,27 @@ namespace MobileGL::MG_Backend::DirectGLES {
         }
         const auto program = GetCurrentBackendProgram();
         return program != nullptr && !program->ReadsDrawID() && !program->ReadsBaseVertex() &&
-               !program->ReadsBaseInstance();
+               !program->ReadsBaseInstance() && !program->ReadsInstanceIDBias() &&
+               program->GetIndirectParamsBinding() < 0;
+    }
+
+    // One 32-bit word of command `index` in the bytes CurrentIndirectCommandBytes made current.
+    static Uint32 IndirectCommandWord(const Uint8* commandBytes, GLsizei index, GLsizei stride, SizeT word) {
+        Uint32 value = 0;
+        if (commandBytes != nullptr) {
+            std::memcpy(&value, commandBytes + static_cast<SizeT>(index) * stride + word * sizeof(Uint32),
+                        sizeof(value));
+        }
+        return value;
     }
 
     // P8-C: the command bytes an indirect executor is about to CONSUME on the CPU, made current.
     // Consumed means: every field on the CPU path (no native indirect), or on the native path the
-    // uniforms fed from the command - gl_BaseVertex whenever the program reads it, and
+    // uniforms fed from the command - gl_BaseVertex whenever the program reads it,
     // gl_BaseInstance when the program reads it without the mg_IndirectParams storage view that
-    // would give it the GPU's word. A native draw that feeds neither reads nothing and keeps its
-    // pointer, so a compute-culled indirect buffer drawn every frame costs no readback.
+    // would give it the GPU's word, and the gl_InstanceID rebase of a program that carries one. A
+    // native draw that feeds none reads nothing and keeps its pointer, so a compute-culled indirect
+    // buffer drawn every frame costs no readback.
     static const Uint8* CurrentIndirectCommandBytes(MG_Pipe::MGPipeHandle handle, const Uint8* commandBytes,
                                                     SizeT commandOffset, Bool useNative, Bool indexed) {
         if (MG_Pipe::MGPipeHandleIsNull(handle)) return commandBytes;
@@ -358,7 +370,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             if (program == nullptr) return commandBytes;
             const Bool baseVertexFromCpu = indexed && program->ReadsBaseVertex();
             const Bool baseInstanceFromCpu = program->GetIndirectParamsBinding() < 0 && program->ReadsBaseInstance();
-            if (!baseVertexFromCpu && !baseInstanceFromCpu) return commandBytes;
+            if (!baseVertexFromCpu && !baseInstanceFromCpu && !program->ReadsInstanceIDBias()) return commandBytes;
         }
         auto* resource = BufferImpl::FindBufferResourceForHandle(handle);
         if (resource == nullptr) return commandBytes;
@@ -371,12 +383,11 @@ namespace MobileGL::MG_Backend::DirectGLES {
     // culling pipeline updating instanceCount) are honored; the CPU shadow is still consulted
     // for the per-command baseInstance, which is CPU-authored, to feed the mg_BaseInstance
     // shader emulation. Without GL_EXT_base_instance a non-zero baseInstance in the command is
-    // technically undefined in ES; some drivers ignore the reserved word and some (Adreno) shift
-    // the instanced fetch by it (ProbeIndirectBaseInstanceShiftsInstancedFetch), this path never
-    // shifts it itself, and the CPU fallback cannot see GPU-written command fields at all - so
-    // native is never worse. ANGLE-on-Vulkan instead
-    // leaks the word into gl_InstanceID (it becomes vkCmdDrawIndexedIndirect's firstInstance);
-    // the shader rewrite compensates by rebasing gl_InstanceID during these draws when
+    // technically undefined in ES; some drivers ignore the reserved word and some (Adreno, Mali)
+    // shift the instanced fetch by it (ProbeIndirectBaseInstance), this path never shifts it
+    // itself, and the CPU fallback cannot see GPU-written command fields at all - so native is
+    // never worse. Mali and ANGLE-on-Vulkan also add the word to gl_InstanceID; the shader
+    // rewrite compensates by rebasing gl_InstanceID during these draws when
     // IndirectDrawInstanceIdIncludesBaseInstance is set (PromoteDrawParameterGlobalsToUniforms).
     // Only client-memory commands take the CPU per-command loop.
     static void ExecuteIndexedIndirectCommands(GLenum mode, GLenum type, SizeT indexSize, const Uint8* commandBytes,
@@ -432,9 +443,15 @@ namespace MobileGL::MG_Backend::DirectGLES {
             // the stale-but-usually-correct shadow beats leaving the uniform at the previous
             // draw's value, which is what a program reading gl_BaseVertex saw before.
             const Bool feedBaseVertex = CurrentProgramReadsBaseVertex();
+            // The driver adds the command's baseInstance (its 5th word) to gl_InstanceID; a
+            // program that reads gl_InstanceID there subtracts it back (RebaseInstanceIdByUniform).
+            const Bool feedInstanceIdBias = backendProgram && backendProgram->ReadsInstanceIDBias();
             for (GLsizei i = 0; i < drawcount; ++i) {
                 const SizeT cmdByteOffset = commandOffset + static_cast<SizeT>(i) * stride;
                 SetCurrentDrawID(static_cast<Uint32>(i));
+                if (feedInstanceIdBias) {
+                    backendProgram->SetInstanceIDBias(IndirectCommandWord(commandBytes, i, stride, 4));
+                }
                 if (paramsBinding >= 0 && backendProgram) {
                     // baseInstance is the 5th word of DrawElementsIndirectCommand.
                     backendProgram->SetBaseInstanceWordIndex(static_cast<Int32>((cmdByteOffset + 16) / 4));
@@ -456,6 +473,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                     g_GLESFuncs.glDrawElementsIndirect(mode, type, reinterpret_cast<const void*>(cmdByteOffset));
                 });
             }
+            if (feedInstanceIdBias) backendProgram->SetInstanceIDBias(0);
         } else {
             for (GLsizei i = 0; i < drawcount; ++i) {
                 DrawElementsIndirectCommand cmd{};
@@ -516,9 +534,14 @@ namespace MobileGL::MG_Backend::DirectGLES {
                                                      resource->id);
                 }
             }
+            // See ExecuteIndexedIndirectCommands; baseInstance is the 4th word here.
+            const Bool feedInstanceIdBias = backendProgram && backendProgram->ReadsInstanceIDBias();
             for (GLsizei i = 0; i < drawcount; ++i) {
                 const SizeT cmdByteOffset = commandOffset + static_cast<SizeT>(i) * stride;
                 SetCurrentDrawID(static_cast<Uint32>(i));
+                if (feedInstanceIdBias) {
+                    backendProgram->SetInstanceIDBias(IndirectCommandWord(commandBytes, i, stride, 3));
+                }
                 if (paramsBinding >= 0 && backendProgram) {
                     // baseInstance is the 4th word of DrawArraysIndirectCommand.
                     backendProgram->SetBaseInstanceWordIndex(static_cast<Int32>((cmdByteOffset + 12) / 4));
@@ -534,6 +557,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
                     g_GLESFuncs.glDrawArraysIndirect(mode, reinterpret_cast<const void*>(cmdByteOffset));
                 });
             }
+            if (feedInstanceIdBias) backendProgram->SetInstanceIDBias(0);
         } else {
             for (GLsizei i = 0; i < drawcount; ++i) {
                 DrawArraysIndirectCommand cmd{};
