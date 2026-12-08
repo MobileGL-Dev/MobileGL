@@ -21,6 +21,7 @@
 #include <MG_Backend/DirectVulkan/BackendObject_DirectVulkan.h>
 #include <MG_Util/BackendLoaders/OpenGL/Loader.h>
 #include <MG_Util/SelfTest/DriverBugProbes.h>
+#include <MG_Util/SelfTest/IndirectBaseInstanceFetchProbe.h>
 #include <MG_Util/SelfTest/TextureBufferRangeProbe.h>
 
 // ProbeIndirectInstanceIdIncludesBaseInstance is driven against a fake GLES driver:
@@ -735,7 +736,7 @@ TEST(IndirectInstancedFetchProbe, ShiftingDriverReportsShift) {
     const auto funcs = MakeFakeGLESFunctions();
     const auto caps = MakeEs31Capabilities();
 
-    EXPECT_TRUE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+    EXPECT_TRUE(MobileGL::MG_Util::SelfTest::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
 
     EXPECT_TRUE(g_fake.drawIssued);
     ExpectProbeReleasedAllObjects();
@@ -747,7 +748,7 @@ TEST(IndirectInstancedFetchProbe, IgnoringDriverReportsNoShift) {
     const auto funcs = MakeFakeGLESFunctions();
     const auto caps = MakeEs31Capabilities();
 
-    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+    EXPECT_FALSE(MobileGL::MG_Util::SelfTest::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
 
     EXPECT_TRUE(g_fake.drawIssued);
     ExpectProbeReleasedAllObjects();
@@ -761,7 +762,7 @@ TEST(IndirectInstancedFetchProbe, UnrecognizedReadIsNotAShift) {
     const auto funcs = MakeFakeGLESFunctions();
     const auto caps = MakeEs31Capabilities();
 
-    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+    EXPECT_FALSE(MobileGL::MG_Util::SelfTest::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
 
     EXPECT_TRUE(g_fake.drawIssued);
     ExpectProbeReleasedAllObjects();
@@ -774,7 +775,7 @@ TEST(IndirectInstancedFetchProbe, DrawErrorIsInconclusive) {
     const auto funcs = MakeFakeGLESFunctions();
     const auto caps = MakeEs31Capabilities();
 
-    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+    EXPECT_FALSE(MobileGL::MG_Util::SelfTest::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
 
     EXPECT_TRUE(g_fake.drawIssued);
     ExpectProbeReleasedAllObjects();
@@ -787,7 +788,7 @@ TEST(IndirectInstancedFetchProbe, NoVertexSsboSkipsProbe) {
     const auto funcs = MakeFakeGLESFunctions();
     const auto caps = MakeEs31Capabilities();
 
-    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+    EXPECT_FALSE(MobileGL::MG_Util::SelfTest::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
 
     EXPECT_FALSE(g_fake.drawIssued);
     EXPECT_EQ(g_fake.createdBuffers, 0);

@@ -1501,10 +1501,6 @@ namespace MobileGL {
         // so MG_Test can drive it against a fake GLES functions table.
         Bool ProbeIndirectInstanceIdIncludesBaseInstance(const MG_External::GLESCapabilities& caps,
                                                          const MG_External::GLESFunctionsTable& glesFuncs);
-        // Detects whether indirect draws shift instanced attribute fetch by the command's
-        // baseInstance word (see Loader.cpp). Called by FillInGLESCapabilities; exposed for MG_Test.
-        Bool ProbeIndirectBaseInstanceShiftsInstancedFetch(const MG_External::GLESCapabilities& caps,
-                                                           const MG_External::GLESFunctionsTable& glesFuncs);
         // Whether DirectGLES gives a non-zero baseInstance in an indirect command its full meaning:
         // gl_BaseInstance is fed by MobileGL itself, and the instanced fetch has to come from the
         // driver, either through GL_EXT_base_instance or through the native indirect draw.
