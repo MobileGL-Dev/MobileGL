@@ -322,6 +322,28 @@ namespace MobileGL::MG_Backend::DirectGLES {
         return g_GLESCapabilities.SupportsDrawIndirect;
     }
 
+    // Whether a native indirect multi-draw can go to the driver as one glMulti*IndirectEXT call
+    // instead of one glDraw*Indirect per command. The per-command loop exists to feed each command
+    // its own emulated gl_DrawID, gl_BaseVertex and gl_BaseInstance; a program that reads none of
+    // them sees no difference, exactly as the synthesized MultiIndirect tier of glMultiDrawElements
+    // assumes (MultiDraw.cpp). MOBILEGL_ESPRYT_MULTIDRAW_MODE forcing a per-sub-draw tier keeps the
+    // loop here too.
+    static Bool CanBatchNativeIndirectCommands(GLsizei drawcount) {
+        using MG_Config::GLESMultiDrawMode;
+        if (drawcount <= 1 ||
+            !MultiDrawImpl::IsTierSupported(g_GLESCapabilities, g_GLESFuncs, GLESMultiDrawMode::MultiIndirect)) {
+            return false;
+        }
+        const GLESMultiDrawMode tier = MultiDrawImpl::ResolvedTier();
+        if (tier == GLESMultiDrawMode::Indirect || tier == GLESMultiDrawMode::BaseVertex ||
+            tier == GLESMultiDrawMode::DrawElements) {
+            return false;
+        }
+        const auto program = GetCurrentBackendProgram();
+        return program != nullptr && !program->ReadsDrawID() && !program->ReadsBaseVertex() &&
+               !program->ReadsBaseInstance();
+    }
+
     // P8-C: the command bytes an indirect executor is about to CONSUME on the CPU, made current.
     // Consumed means: every field on the CPU path (no native indirect), or on the native path the
     // uniforms fed from the command - gl_BaseVertex whenever the program reads it, and
@@ -380,6 +402,16 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // allocator are never read (T2).
         const MG_Pipe::MGPipeHandle verbBufferHandle = MG_Pipe::MGPipeApplier().VerbIndirectBuffer;
         const Bool useNative = !MG_Pipe::MGPipeHandleIsNull(verbBufferHandle) && SupportsNativeIndirectDraws();
+        if (useNative && CanBatchNativeIndirectCommands(drawcount)) {
+            SetCurrentDrawID(0);
+            SetCurrentBaseInstance(0);
+            SetCurrentBaseVertex(0);
+            ForEachViewportRoutingPass([&] {
+                g_GLESFuncs.glMultiDrawElementsIndirectEXT(mode, type, reinterpret_cast<const void*>(commandOffset),
+                                                           drawcount, stride);
+            });
+            return;
+        }
         commandBytes = CurrentIndirectCommandBytes(verbBufferHandle, commandBytes, commandOffset, useNative,
                                                    /*indexed=*/true);
         if (useNative) {
@@ -463,6 +495,15 @@ namespace MobileGL::MG_Backend::DirectGLES {
         // never the frontend binding slot or the client allocator.
         const MG_Pipe::MGPipeHandle verbBufferHandle = MG_Pipe::MGPipeApplier().VerbIndirectBuffer;
         const Bool useNative = !MG_Pipe::MGPipeHandleIsNull(verbBufferHandle) && SupportsNativeIndirectDraws();
+        if (useNative && CanBatchNativeIndirectCommands(drawcount)) {
+            SetCurrentDrawID(0);
+            SetCurrentBaseInstance(0);
+            ForEachViewportRoutingPass([&] {
+                g_GLESFuncs.glMultiDrawArraysIndirectEXT(mode, reinterpret_cast<const void*>(commandOffset), drawcount,
+                                                         stride);
+            });
+            return;
+        }
         commandBytes = CurrentIndirectCommandBytes(verbBufferHandle, commandBytes, commandOffset, useNative,
                                                    /*indexed=*/false);
         if (useNative) {
