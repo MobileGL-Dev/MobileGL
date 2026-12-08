@@ -447,10 +447,11 @@ namespace MobileGL::MG_Util::SelfTest {
                 builder.Pass("GL_EXT_base_instance", "supported (native baseInstance draws)");
             } else {
                 builder.Warn("GL_EXT_base_instance",
-                             "not supported; direct baseInstance draws are emulated by shifting the "
-                             "instanced arrays' attribute offsets, and gl_BaseInstance by a uniform. "
-                             "The one gap is an INDIRECT draw whose command carries a non-zero "
-                             "baseInstance and is executed natively: its vertex fetch is not shifted");
+                             caps.IndirectDrawBaseInstanceShiftsInstancedFetch
+                                 ? "not supported; direct baseInstance draws shift the instanced attribute "
+                                   "offsets, and native indirect draws honor the command's baseInstance word"
+                                 : "not supported; direct baseInstance draws shift the instanced attribute "
+                                   "offsets, but a native indirect draw does not shift its vertex fetch");
             }
             // Both multi-draw rows gate on the capability flags, not the entry-point pointers:
             // eglGetProcAddress may hand back a non-NULL stub for these on drivers without the
@@ -1314,8 +1315,7 @@ namespace MobileGL::MG_Util::SelfTest {
                 summary.caps.GLESRendererString, summary.caps.GLESVersion.Major, summary.caps.GLESVersion.Minor);
             Vector<GLExtension> extensions = MG_Backend::DirectGLES::BuildAdvertisedExtensions(
                 summary.caps.SupportsDisjointTimerQuery, summary.caps.SupportsTextureFilterAnisotropy,
-                summary.caps.SupportsDrawIndirect,
-                summary.caps.SupportsDrawIndirect && summary.caps.SupportsBaseInstance,
+                summary.caps.SupportsDrawIndirect, BackendLoader::SupportsNonZeroIndirectBaseInstance(summary.caps),
                 summary.caps.SupportsTextureView, summary.caps.SupportsTextureCubeMapArray);
             if (MG_Backend::DirectGLES::ResolveEsprytSubgroupImplementation(summary.caps) !=
                 MG_Backend::SubgroupImplementation::None) {

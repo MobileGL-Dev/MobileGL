@@ -907,7 +907,7 @@ namespace MobileGL::MG_Backend::DirectGLES {
             MutableRendererInfo().RendererGLInfo.Extensions = BuildAdvertisedExtensions(
                 AreTimerQueriesSupported(), capabilities.SupportsTextureFilterAnisotropy,
                 capabilities.SupportsDrawIndirect,
-                capabilities.SupportsDrawIndirect && capabilities.SupportsBaseInstance,
+                MG_Util::BackendLoader::SupportsNonZeroIndirectBaseInstance(capabilities),
                 capabilities.SupportsTextureView, capabilities.SupportsTextureCubeMapArray,
                 AdvertisedFeatureSupport{.TessellationShader = capabilities.SupportsTessellationShader,
                                          .CullDistance = capabilities.MaxCullDistances > 0,
@@ -1678,9 +1678,9 @@ namespace MobileGL::MG_Backend::DirectGLES {
             extensions.push_back(E_GL_ARB_draw_indirect);
         }
         // ARB_base_instance also defines the last word of an indirect command. Direct calls are
-        // emulated on every Espryt device, but without host GL_EXT_base_instance a native indirect
-        // draw cannot shift divisor attributes by a GPU-authored non-zero value, so do not promise
-        // that incomplete case.
+        // emulated on every Espryt device, but a native indirect draw shifts divisor attributes
+        // only through the driver: GL_EXT_base_instance, or the reserved word honored anyway
+        // (ProbeIndirectBaseInstanceShiftsInstancedFetch). Without either, do not promise it.
         if (drawIndirectSupported && nonZeroIndirectBaseInstanceSupported) {
             extensions.push_back(E_GL_ARB_base_instance);
         }

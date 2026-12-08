@@ -823,6 +823,50 @@ namespace MobileGL::MG_Util::BackendLoader {
         funcs.eglSwapBuffersWithDamageEXT = nullptr;
     }
 
+    // Compiles and links the vertex/fragment pair of one of the indirect-draw probes below, or
+    // returns 0. The shaders are deleted either way; only the program is left for the caller.
+    static GLuint BuildIndirectProbeProgram(const MG_External::GLESFunctionsTable& f, const char* vsSource,
+                                            const char* fsSource) {
+        const auto compileShader = [&f](GLenum type, const char* src) -> GLuint {
+            const GLuint shader = f.glCreateShader(type);
+            if (shader == 0) {
+                return 0;
+            }
+            f.glShaderSource(shader, 1, &src, nullptr);
+            f.glCompileShader(shader);
+            GLint status = GL_FALSE;
+            f.glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
+            if (status != GL_TRUE) {
+                f.glDeleteShader(shader);
+                return 0;
+            }
+            return shader;
+        };
+        const GLuint vs = compileShader(GL_VERTEX_SHADER, vsSource);
+        const GLuint fs = compileShader(GL_FRAGMENT_SHADER, fsSource);
+        GLuint program = 0;
+        if (vs != 0 && fs != 0) {
+            program = f.glCreateProgram();
+            if (program != 0) {
+                f.glAttachShader(program, vs);
+                f.glAttachShader(program, fs);
+                f.glLinkProgram(program);
+                GLint status = GL_FALSE;
+                f.glGetProgramiv(program, GL_LINK_STATUS, &status);
+                if (status != GL_TRUE) {
+                    f.glDeleteProgram(program);
+                    program = 0;
+                }
+            }
+        }
+        if (vs != 0) f.glDeleteShader(vs);
+        if (fs != 0) f.glDeleteShader(fs);
+        if (program == 0) {
+            MGLOG_I("indirect draw probe skipped: probe program failed to build (vs=%u fs=%u)", vs, fs);
+        }
+        return program;
+    }
+
     // Detects whether indirect draws leak the command's baseInstance word ("reserved, must
     // be zero" in unextended ES) into gl_InstanceID. Conforming ES drivers keep
     // gl_InstanceID zero-based, but ANGLE's Vulkan backend forwards the command verbatim to
@@ -860,42 +904,8 @@ namespace MobileGL::MG_Util::BackendLoader {
                                "}\n";
         const char* fsSource = "#version 310 es\n"
                                "void main() {}\n";
-        const auto compileShader = [&f](GLenum type, const char* src) -> GLuint {
-            const GLuint shader = f.glCreateShader(type);
-            if (shader == 0) {
-                return 0;
-            }
-            f.glShaderSource(shader, 1, &src, nullptr);
-            f.glCompileShader(shader);
-            GLint status = GL_FALSE;
-            f.glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
-            if (status != GL_TRUE) {
-                f.glDeleteShader(shader);
-                return 0;
-            }
-            return shader;
-        };
-        const GLuint vs = compileShader(GL_VERTEX_SHADER, vsSource);
-        const GLuint fs = compileShader(GL_FRAGMENT_SHADER, fsSource);
-        GLuint program = 0;
-        if (vs != 0 && fs != 0) {
-            program = f.glCreateProgram();
-            if (program != 0) {
-                f.glAttachShader(program, vs);
-                f.glAttachShader(program, fs);
-                f.glLinkProgram(program);
-                GLint status = GL_FALSE;
-                f.glGetProgramiv(program, GL_LINK_STATUS, &status);
-                if (status != GL_TRUE) {
-                    f.glDeleteProgram(program);
-                    program = 0;
-                }
-            }
-        }
-        if (vs != 0) f.glDeleteShader(vs);
-        if (fs != 0) f.glDeleteShader(fs);
+        const GLuint program = BuildIndirectProbeProgram(f, vsSource, fsSource);
         if (program == 0) {
-            MGLOG_I("baseInstance probe skipped: probe program failed to build (vs=%u fs=%u)", vs, fs);
             while (f.glGetError() != GL_NO_ERROR) {}
             return false;
         }
@@ -971,6 +981,138 @@ namespace MobileGL::MG_Util::BackendLoader {
         f.glDeleteProgram(program);
         while (f.glGetError() != GL_NO_ERROR) {}
         return includesBase;
+    }
+
+    // Detects whether a natively executed indirect draw applies the command's baseInstance word
+    // ("reserved, must be zero" in unextended ES) to instanced attribute fetch. DirectGLES runs
+    // indirect commands through glDraw*Indirect and never shifts the fetch itself, so this is
+    // what decides whether a non-zero baseInstance selects the right per-instance attributes
+    // without GL_EXT_base_instance - Minecraft's multi-draw terrain path depends on exactly that.
+    // Both indirect forms are drawn: one point, one instance, an int attribute with divisor 1
+    // whose element i holds kValueBase + i, written to an SSBO by the vertex shader.
+    Bool ProbeIndirectBaseInstanceShiftsInstancedFetch(const MG_External::GLESCapabilities& caps,
+                                                       const MG_External::GLESFunctionsTable& f) {
+        const Bool esVersionOk =
+            caps.GLESVersion.Major > 3 || (caps.GLESVersion.Major == 3 && caps.GLESVersion.Minor >= 1);
+        if (!esVersionOk || !f.glDrawArraysIndirect || !f.glDrawElementsIndirect || !f.glVertexAttribIPointer ||
+            !f.glVertexAttribDivisor || !f.glEnableVertexAttribArray || !f.glBindBufferBase || !f.glMapBufferRange ||
+            !f.glUnmapBuffer || !f.glMemoryBarrier || !f.glCreateShader || !f.glCreateProgram) {
+            return false;
+        }
+        if (caps.MaxVertexShaderStorageBlocks < 1) {
+            MGLOG_I("indirect instanced fetch probe skipped: GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS = %d",
+                    caps.MaxVertexShaderStorageBlocks);
+            return false;
+        }
+        while (f.glGetError() != GL_NO_ERROR) {}
+
+        const char* vsSource = "#version 310 es\n"
+                               "layout(location = 0) in highp int mg_probeInstanced;\n"
+                               "layout(std430, binding = 0) buffer MgProbeResult { highp int mg_probeValue; };\n"
+                               "void main() {\n"
+                               "    mg_probeValue = mg_probeInstanced;\n"
+                               "    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n"
+                               "    gl_PointSize = 1.0;\n"
+                               "}\n";
+        const char* fsSource = "#version 310 es\n"
+                               "void main() {}\n";
+        const GLuint program = BuildIndirectProbeProgram(f, vsSource, fsSource);
+        if (program == 0) {
+            while (f.glGetError() != GL_NO_ERROR) {}
+            return false;
+        }
+
+        constexpr GLuint kProbeBaseInstance = 5;
+        constexpr GLint kValueBase = 100;
+        GLint instanceValues[8];
+        for (GLint i = 0; i < 8; ++i) {
+            instanceValues[i] = kValueBase + i;
+        }
+        const GLushort index = 0;
+        // DrawElementsIndirectCommand, then DrawArraysIndirectCommand at a 4-aligned offset.
+        const GLuint commands[9] = {1, 1, 0, 0, kProbeBaseInstance, 1, 1, 0, kProbeBaseInstance};
+        constexpr GLintptr kArraysCommandOffset = 5 * sizeof(GLuint);
+        const GLint sentinel = -1;
+
+        // ES makes indirect draws INVALID_OPERATION on the default vertex array object.
+        GLuint vao = 0;
+        f.glGenVertexArrays(1, &vao);
+        f.glBindVertexArray(vao);
+        GLuint buffers[4] = {0, 0, 0, 0}; // result SSBO, instanced attribute, index, indirect commands
+        f.glGenBuffers(4, buffers);
+        f.glBindBuffer(GL_ARRAY_BUFFER, buffers[1]);
+        f.glBufferData(GL_ARRAY_BUFFER, sizeof(instanceValues), instanceValues, GL_STATIC_DRAW);
+        f.glVertexAttribIPointer(0, 1, GL_INT, 0, nullptr);
+        f.glVertexAttribDivisor(0, 1);
+        f.glEnableVertexAttribArray(0);
+        f.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers[2]);
+        f.glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(index), &index, GL_STATIC_DRAW);
+        f.glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffers[3]);
+        f.glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(commands), commands, GL_STATIC_DRAW);
+
+        // Its own 1x1 target, as in ProbeIndirectInstanceIdIncludesBaseInstance: draws are validated
+        // against framebuffer completeness even under GL_RASTERIZER_DISCARD.
+        GLuint framebuffer = 0;
+        GLuint renderbuffer = 0;
+        f.glGenFramebuffers(1, &framebuffer);
+        f.glGenRenderbuffers(1, &renderbuffer);
+        f.glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
+        f.glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 1, 1);
+        f.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        f.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
+        f.glUseProgram(program);
+
+        // Draws one form and returns what the shader read, or the sentinel when the draw raised an
+        // error or the result could not be mapped.
+        const auto readBack = [&](Bool indexed) -> GLint {
+            f.glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffers[0]);
+            f.glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(sentinel), &sentinel, GL_STATIC_DRAW);
+            f.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffers[0]);
+            f.glEnable(GL_RASTERIZER_DISCARD);
+            if (indexed) {
+                f.glDrawElementsIndirect(GL_POINTS, GL_UNSIGNED_SHORT, nullptr);
+            } else {
+                f.glDrawArraysIndirect(GL_POINTS, reinterpret_cast<const void*>(kArraysCommandOffset));
+            }
+            f.glDisable(GL_RASTERIZER_DISCARD);
+            f.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+            const GLenum drawError = f.glGetError();
+            if (drawError != GL_NO_ERROR) {
+                MGLOG_I("indirect instanced fetch probe inconclusive: %s draw raised GL error 0x%x",
+                        indexed ? "elements" : "arrays", drawError);
+                return sentinel;
+            }
+            f.glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffers[0]);
+            GLint written = sentinel;
+            if (const void* mapped = f.glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeof(GLint), GL_MAP_READ_BIT)) {
+                std::memcpy(&written, mapped, sizeof(written));
+                f.glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            }
+            return written;
+        };
+        const GLint elementsRead = readBack(true);
+        const GLint arraysRead = readBack(false);
+        constexpr GLint kShifted = kValueBase + static_cast<GLint>(kProbeBaseInstance);
+        const Bool shifts = elementsRead == kShifted && arraysRead == kShifted;
+        MGLOG_I("indirect instanced fetch probe: elements draw read %d, arrays draw read %d "
+                "(%d = shifted by baseInstance, %d = not shifted)",
+                elementsRead, arraysRead, kShifted, kValueBase);
+
+        f.glUseProgram(0);
+        f.glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        f.glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        f.glDeleteFramebuffers(1, &framebuffer);
+        f.glDeleteRenderbuffers(1, &renderbuffer);
+        f.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
+        f.glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        f.glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        f.glBindBuffer(GL_ARRAY_BUFFER, 0);
+        f.glBindVertexArray(0);
+        f.glDeleteVertexArrays(1, &vao);
+        f.glDeleteBuffers(4, buffers);
+        f.glDeleteProgram(program);
+        while (f.glGetError() != GL_NO_ERROR) {}
+        return shifts;
     }
 
     MG_External::GLES::glTexBuffer_PTR SelectTexBufferEntryPoint(const MG_External::GLESCapabilities& caps,
@@ -2122,6 +2264,10 @@ namespace MobileGL::MG_Util::BackendLoader {
         caps.IndirectDrawInstanceIdIncludesBaseInstance = ProbeIndirectInstanceIdIncludesBaseInstance(caps, glesFuncs);
         MGLOG_I("    Indirect draw gl_InstanceID includes baseInstance: %s",
                 caps.IndirectDrawInstanceIdIncludesBaseInstance ? "true" : "false");
+        caps.IndirectDrawBaseInstanceShiftsInstancedFetch =
+            ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, glesFuncs);
+        MGLOG_I("    Indirect draw baseInstance shifts instanced fetch: %s",
+                caps.IndirectDrawBaseInstanceShiftsInstancedFetch ? "true" : "false");
 
         caps.TextureBufferRangeSupport = SelfTest::ProbeTextureBufferRange(caps, glesFuncs);
         MGLOG_I("    glTexBufferRange honors its offset: %s",

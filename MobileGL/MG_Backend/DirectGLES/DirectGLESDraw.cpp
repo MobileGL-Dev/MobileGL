@@ -349,9 +349,10 @@ namespace MobileGL::MG_Backend::DirectGLES {
     // culling pipeline updating instanceCount) are honored; the CPU shadow is still consulted
     // for the per-command baseInstance, which is CPU-authored, to feed the mg_BaseInstance
     // shader emulation. Without GL_EXT_base_instance a non-zero baseInstance in the command is
-    // technically undefined in ES; mobile drivers ignore the reserved word, instanced-array
-    // fetches were never baseInstance-offset here anyway, and the CPU fallback cannot see
-    // GPU-written command fields at all - so native is never worse. ANGLE-on-Vulkan instead
+    // technically undefined in ES; some drivers ignore the reserved word and some (Adreno) shift
+    // the instanced fetch by it (ProbeIndirectBaseInstanceShiftsInstancedFetch), this path never
+    // shifts it itself, and the CPU fallback cannot see GPU-written command fields at all - so
+    // native is never worse. ANGLE-on-Vulkan instead
     // leaks the word into gl_InstanceID (it becomes vkCmdDrawIndexedIndirect's firstInstance);
     // the shader rewrite compensates by rebasing gl_InstanceID during these draws when
     // IndirectDrawInstanceIdIncludesBaseInstance is set (PromoteDrawParameterGlobalsToUniforms).

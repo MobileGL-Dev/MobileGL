@@ -7,6 +7,7 @@
 // End of Source File Header
 
 #include <gtest/gtest.h>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -96,6 +97,16 @@ namespace {
         // Emulates ANGLE-on-Vulkan: the draw reads the indirect command's
         // baseInstance word and exposes it through gl_InstanceID.
         bool drawLeaksBaseInstanceWord = false;
+        // How the indirect draws treat the divisor'd attribute the instanced fetch probe reads:
+        // NotModeled writes the gl_InstanceID answer above instead, Unshifted and Shifted write the
+        // attribute element fetched at instance 0 or at the command's baseInstance.
+        enum class InstancedFetch {
+            NotModeled,
+            Unshifted,
+            Shifted
+        };
+        InstancedFetch instancedFetch = InstancedFetch::NotModeled;
+        GLuint instancedAttributeBuffer = 0; // GL_ARRAY_BUFFER binding captured by glVertexAttribIPointer
         GLenum errorRaisedByDraw = GL_NO_ERROR;
         // GL_MAX_VIEWS_OVR, a GL_OVR_multiview pname.
         GLint maxViews = 4;
@@ -161,6 +172,37 @@ namespace {
         }
         const auto storeIt = g_fake.bufferStores.find(boundIt->second);
         return storeIt != g_fake.bufferStores.end() ? &storeIt->second : nullptr;
+    }
+
+    // One indirect draw of the fake driver; baseInstanceOffset is the byte offset of the
+    // command's baseInstance word in the bound GL_DRAW_INDIRECT_BUFFER.
+    void FakeIndirectDraw(std::uintptr_t baseInstanceOffset) {
+        g_fake.drawIssued = true;
+        GLuint baseInstance = 0;
+        if (const auto* command = StoreOfBufferBoundTo(GL_DRAW_INDIRECT_BUFFER);
+            command != nullptr && command->size() >= baseInstanceOffset + sizeof(baseInstance)) {
+            std::memcpy(&baseInstance, command->data() + baseInstanceOffset, sizeof(baseInstance));
+        }
+        GLint observed = g_fake.drawLeaksBaseInstanceWord ? (GLint)baseInstance : 0;
+        if (g_fake.instancedFetch != FakeDriverState::InstancedFetch::NotModeled) {
+            const std::size_t element =
+                g_fake.instancedFetch == FakeDriverState::InstancedFetch::Shifted ? baseInstance : 0;
+            observed = 0;
+            const auto storeIt = g_fake.bufferStores.find(g_fake.instancedAttributeBuffer);
+            if (storeIt != g_fake.bufferStores.end() && storeIt->second.size() >= (element + 1) * sizeof(GLint)) {
+                std::memcpy(&observed, storeIt->second.data() + element * sizeof(GLint), sizeof(observed));
+            }
+        }
+        const auto resultIt = g_fake.boundSsboBases.find(0);
+        if (resultIt != g_fake.boundSsboBases.end()) {
+            const auto storeIt = g_fake.bufferStores.find(resultIt->second);
+            if (storeIt != g_fake.bufferStores.end() && storeIt->second.size() >= sizeof(observed)) {
+                std::memcpy(storeIt->second.data(), &observed, sizeof(observed));
+            }
+        }
+        if (g_fake.errorRaisedByDraw != GL_NO_ERROR) {
+            g_fake.pendingError = g_fake.errorRaisedByDraw;
+        }
     }
 
     MobileGL::MG_External::GLESFunctionsTable MakeFakeGLESFunctions() {
@@ -560,30 +602,19 @@ namespace {
                 ? static_cast<MobileGL::MG_External::GLES::glTexBufferOES_PTR>([](GLenum, GLenum, GLuint) {})
                 : nullptr;
 
-        // The probe's vertex shader writes the gl_InstanceID it observed into the
-        // result SSBO at binding 0. A conforming driver observes 0; a leaking one
-        // observes the indirect command's baseInstance word (byte offset 12).
-        funcs.glDrawArraysIndirect = [](GLenum, const void*) {
-            g_fake.drawIssued = true;
-            GLint observedInstanceId = 0;
-            if (g_fake.drawLeaksBaseInstanceWord) {
-                const auto* command = StoreOfBufferBoundTo(GL_DRAW_INDIRECT_BUFFER);
-                if (command != nullptr && command->size() >= 16) {
-                    GLuint baseInstance = 0;
-                    std::memcpy(&baseInstance, command->data() + 12, sizeof(baseInstance));
-                    observedInstanceId = (GLint)baseInstance;
-                }
-            }
-            const auto resultIt = g_fake.boundSsboBases.find(0);
-            if (resultIt != g_fake.boundSsboBases.end()) {
-                const auto storeIt = g_fake.bufferStores.find(resultIt->second);
-                if (storeIt != g_fake.bufferStores.end() && storeIt->second.size() >= sizeof(observedInstanceId)) {
-                    std::memcpy(storeIt->second.data(), &observedInstanceId, sizeof(observedInstanceId));
-                }
-            }
-            if (g_fake.errorRaisedByDraw != GL_NO_ERROR) {
-                g_fake.pendingError = g_fake.errorRaisedByDraw;
-            }
+        // Both probes' vertex shaders write one int into the result SSBO at binding 0: the
+        // gl_InstanceID probe writes gl_InstanceID (0, or the command's baseInstance word on a
+        // leaking driver), the instanced fetch probe the divisor'd attribute element it fetched.
+        funcs.glVertexAttribIPointer = [](GLuint, GLint, GLenum, GLsizei, const void*) {
+            g_fake.instancedAttributeBuffer = g_fake.boundBuffers[GL_ARRAY_BUFFER];
+        };
+        funcs.glVertexAttribDivisor = [](GLuint, GLuint) {};
+        funcs.glEnableVertexAttribArray = [](GLuint) {};
+        funcs.glDrawArraysIndirect = [](GLenum, const void* indirect) {
+            FakeIndirectDraw(reinterpret_cast<std::uintptr_t>(indirect) + 12);
+        };
+        funcs.glDrawElementsIndirect = [](GLenum, GLenum, const void* indirect) {
+            FakeIndirectDraw(reinterpret_cast<std::uintptr_t>(indirect) + 16);
         };
 
         return funcs;
@@ -696,6 +727,104 @@ TEST(IndirectInstanceIdProbe, FillInCapabilitiesWiresProbeResult) {
     EXPECT_TRUE(g_fake.drawIssued);
     EXPECT_FALSE(conformingCaps.IndirectDrawInstanceIdIncludesBaseInstance);
     ExpectProbeReleasedAllObjects();
+}
+
+TEST(IndirectInstancedFetchProbe, ShiftingDriverReportsShift) {
+    ResetFakeDriver();
+    g_fake.instancedFetch = FakeDriverState::InstancedFetch::Shifted;
+    const auto funcs = MakeFakeGLESFunctions();
+    const auto caps = MakeEs31Capabilities();
+
+    EXPECT_TRUE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+
+    EXPECT_TRUE(g_fake.drawIssued);
+    ExpectProbeReleasedAllObjects();
+}
+
+TEST(IndirectInstancedFetchProbe, IgnoringDriverReportsNoShift) {
+    ResetFakeDriver();
+    g_fake.instancedFetch = FakeDriverState::InstancedFetch::Unshifted;
+    const auto funcs = MakeFakeGLESFunctions();
+    const auto caps = MakeEs31Capabilities();
+
+    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+
+    EXPECT_TRUE(g_fake.drawIssued);
+    ExpectProbeReleasedAllObjects();
+}
+
+// A result that is neither the shifted nor the unshifted element (here gl_InstanceID's 0 from
+// a driver the fake does not model) must not count as a shift.
+TEST(IndirectInstancedFetchProbe, UnrecognizedReadIsNotAShift) {
+    ResetFakeDriver();
+    g_fake.drawLeaksBaseInstanceWord = true;
+    const auto funcs = MakeFakeGLESFunctions();
+    const auto caps = MakeEs31Capabilities();
+
+    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+
+    EXPECT_TRUE(g_fake.drawIssued);
+    ExpectProbeReleasedAllObjects();
+}
+
+TEST(IndirectInstancedFetchProbe, DrawErrorIsInconclusive) {
+    ResetFakeDriver();
+    g_fake.instancedFetch = FakeDriverState::InstancedFetch::Shifted;
+    g_fake.errorRaisedByDraw = GL_INVALID_OPERATION;
+    const auto funcs = MakeFakeGLESFunctions();
+    const auto caps = MakeEs31Capabilities();
+
+    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+
+    EXPECT_TRUE(g_fake.drawIssued);
+    ExpectProbeReleasedAllObjects();
+}
+
+TEST(IndirectInstancedFetchProbe, NoVertexSsboSkipsProbe) {
+    ResetFakeDriver();
+    g_fake.maxVertexSsboBlocks = 0;
+    g_fake.instancedFetch = FakeDriverState::InstancedFetch::Shifted;
+    const auto funcs = MakeFakeGLESFunctions();
+    const auto caps = MakeEs31Capabilities();
+
+    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::ProbeIndirectBaseInstanceShiftsInstancedFetch(caps, funcs));
+
+    EXPECT_FALSE(g_fake.drawIssued);
+    EXPECT_EQ(g_fake.createdBuffers, 0);
+    EXPECT_EQ(g_fake.createdPrograms, 0);
+}
+
+TEST(IndirectInstancedFetchProbe, FillInCapabilitiesWiresProbeResult) {
+    ResetFakeDriver();
+    g_fake.instancedFetch = FakeDriverState::InstancedFetch::Shifted;
+    const auto funcs = MakeFakeGLESFunctions();
+    MobileGL::MG_External::GLESCapabilities shiftingCaps;
+    ASSERT_TRUE(MobileGL::MG_Util::BackendLoader::FillInGLESCapabilities(shiftingCaps, funcs));
+    EXPECT_TRUE(shiftingCaps.IndirectDrawBaseInstanceShiftsInstancedFetch);
+    ExpectProbeReleasedAllObjects();
+
+    ResetFakeDriver();
+    g_fake.instancedFetch = FakeDriverState::InstancedFetch::Unshifted;
+    MobileGL::MG_External::GLESCapabilities ignoringCaps;
+    ASSERT_TRUE(MobileGL::MG_Util::BackendLoader::FillInGLESCapabilities(ignoringCaps, funcs));
+    EXPECT_FALSE(ignoringCaps.IndirectDrawBaseInstanceShiftsInstancedFetch);
+    ExpectProbeReleasedAllObjects();
+}
+
+// Minecraft enables multi-draw terrain only with GL_ARB_base_instance, so the gate decides it:
+// indirect draws are required, and either the extension or the probed native shift completes it.
+TEST(IndirectInstancedFetchProbe, NonZeroIndirectBaseInstanceGate) {
+    MobileGL::MG_External::GLESCapabilities caps;
+    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::SupportsNonZeroIndirectBaseInstance(caps));
+    caps.SupportsDrawIndirect = true;
+    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::SupportsNonZeroIndirectBaseInstance(caps));
+    caps.IndirectDrawBaseInstanceShiftsInstancedFetch = true;
+    EXPECT_TRUE(MobileGL::MG_Util::BackendLoader::SupportsNonZeroIndirectBaseInstance(caps));
+    caps.IndirectDrawBaseInstanceShiftsInstancedFetch = false;
+    caps.SupportsBaseInstance = true;
+    EXPECT_TRUE(MobileGL::MG_Util::BackendLoader::SupportsNonZeroIndirectBaseInstance(caps));
+    caps.SupportsDrawIndirect = false;
+    EXPECT_FALSE(MobileGL::MG_Util::BackendLoader::SupportsNonZeroIndirectBaseInstance(caps));
 }
 
 TEST(ImageUniformCapabilities, QueriesRealPerStageLimitsAndConservativelyGatesGeometry) {
@@ -1648,7 +1777,8 @@ TEST(DrawIndirectCapabilities, RequiresEs31AndBothCoreEntryPoints) {
 
     ResetFakeDriver();
     g_fake.maxVertexSsboBlocks = 0;
-    const auto missingElements = MakeFakeGLESFunctions();
+    auto missingElements = MakeFakeGLESFunctions();
+    missingElements.glDrawElementsIndirect = nullptr;
     MobileGL::MG_External::GLESCapabilities missingEntryPointCaps;
     ASSERT_TRUE(MobileGL::MG_Util::BackendLoader::FillInGLESCapabilities(missingEntryPointCaps, missingElements));
     EXPECT_FALSE(missingEntryPointCaps.SupportsDrawIndirect);
