@@ -16,6 +16,7 @@
 #include <MG_State/GLState/TextureState/TextureObjectBuffer.h>
 #include <MG_State/GLState/VertexArrayState/VertexArrayObject.h>
 #include <MG_Util/Debug/Log.h>
+#include <MG_Util/Miscellany/MemoryPage.h>
 #include <MG_Backend/MGPipe/PipeInputs.h>
 
 #include <xxhash.h>
@@ -75,21 +76,13 @@ namespace MobileGL::MG_Record {
     namespace {
 
         constexpr SizeT kMaxTrackedMaps = 64;
-        constexpr SizeT kPageShift = 12;
-        constexpr SizeT kPageBytes = 1u << kPageShift;
-        // THE PAGE-GRANULAR SHADOW IS THE TRACKER'S PRECONDITION, NOT A COINCIDENCE. Every
-        // shadow a split build hands out is SHADOW_ALLOCATION_ALIGNMENT-aligned AND sized to
-        // a multiple of it (PipeResource.h, ShadowAllocationBytesFor), so a shadow owns every
-        // byte of every page it touches; the outward alignment in TrackWriteMap rests on
-        // that, and it is only true when the allocator's unit is a whole number of the
-        // tracker's pages.
-        static_assert(MG_State::GLState::SHADOW_ALLOCATION_ALIGNMENT % kPageBytes == 0,
-                      "the shadow allocator's granule must be a whole number of tracker pages, "
-                      "or a page-granular shadow could still end mid-page");
+        // Initialized before installing the handler, then immutable. Signal callbacks
+        // read this snapshot without entering the system query's initialization guard.
+        MG_Util::MemoryPageGeometry g_trackerPages;
         // The bitmap is FIXED-CAPACITY and never reallocated: a handler mid-flight on
         // another thread can hold the pointer it loaded before a retire, so a grow-and-free
-        // would be a use-after-free no memory ordering can close. 64 K pages = 256 MB per
-        // tracked map, 8 KB per slot, allocated lazily once and kept for the process.
+        // would be a use-after-free no memory ordering can close. 65536 pages per tracked
+        // map, 8 KB per slot, allocated lazily once and kept for the process.
         constexpr SizeT kMaxTrackedPages = 65536;
         constexpr SizeT kPageBitsWords = kMaxTrackedPages / 64;
         // Slot states for base: 0 = free, 1 = being set up (handler must skip: end is 0),
@@ -181,7 +174,8 @@ namespace MobileGL::MG_Record {
 
         // Ownership test (2), as ONE row that the handler and the unit test both read, in
         // the kernel's address space. `faultAddress` is si_addr exactly as delivered.
-        Bool SlotOwnsFault(const TrackedWriteMap& slot, uintptr_t faultAddress, SizeT& pageIndexOut) {
+        Bool SlotOwnsFault(const TrackedWriteMap& slot, uintptr_t faultAddress, SizeT& pageIndexOut,
+                           const MG_Util::MemoryPageGeometry& pages) {
             const uintptr_t base = UntagAddress(slot.base.load(std::memory_order_acquire));
             if (base <= kSlotSettingUp) return false;
             const uintptr_t address = UntagAddress(faultAddress);
@@ -190,7 +184,7 @@ namespace MobileGL::MG_Record {
             // already visible - the publish order in TrackWriteMap is what makes that true.
             const uintptr_t end = UntagAddress(slot.end.load(std::memory_order_acquire));
             if (address >= end) return false;
-            pageIndexOut = (address - base) >> kPageShift;
+            pageIndexOut = pages.PageIndex(address - base);
             return true;
         }
 
@@ -374,7 +368,7 @@ namespace MobileGL::MG_Record {
                 uintptr_t nearestEnd = 0;
                 for (SizeT i = 0; i < kMaxTrackedMaps; ++i) {
                     SizeT pageIndex = 0;
-                    if (!SlotOwnsFault(g_trackedMaps[i], address, pageIndex)) {
+                    if (!SlotOwnsFault(g_trackedMaps[i], address, pageIndex, g_trackerPages)) {
                         // Kept only to name the mapping in the decline record below: the
                         // first live slot is enough to tell "nothing was tracked at all"
                         // apart from "something was tracked and the comparison missed it".
@@ -404,8 +398,8 @@ namespace MobileGL::MG_Record {
                     // Un-arm is a raw syscall, deliberately not the libc wrapper's
                     // bookkeeping: the handler's whole job is to get out of the way. A page
                     // that really is unmapped fails the mprotect, and its fault is chained.
-                    if (mprotect(reinterpret_cast<void*>(UntagAddress(address) & ~(kPageBytes - 1)), kPageBytes,
-                                 PROT_READ | PROT_WRITE) == 0) {
+                    if (mprotect(reinterpret_cast<void*>(g_trackerPages.AlignDown(UntagAddress(address))),
+                                 g_trackerPages.Bytes, PROT_READ | PROT_WRITE) == 0) {
                         return;
                     }
                 } else if (info->si_code == SEGV_ACCERR) {
@@ -425,47 +419,35 @@ namespace MobileGL::MG_Record {
             ChainToPreviousSegvHandler(sig, info, ucontext);
         }
 
-        // THE KERNEL'S PAGE MUST BE THE TRACKER'S PAGE. Every ownership argument here -
-        // above all "a protected page holds only this shadow's bytes" - is made at
-        // kPageBytes granularity, and mprotect protects at the KERNEL's. On a 16 KB-page
-        // kernel (Android 15 admits them) a kPageBytes mprotect would silently cover
-        // three neighboring 4 KB quarters that may be foreign memory, which is exactly
-        // the process-killer the page-granular shadow exists to keep out. So on such a
-        // kernel the arm is not installed at all and every persistent write map takes
-        // the hash arm: slower, never unsafe. Said once, not per map - and decided BEFORE
-        // g_segvInstalled can read true to anyone: a function-static answers exactly once,
-        // on whichever thread asks first, and every other asker waits on that answer, so
-        // no caller can pass TrackWriteMap's installed gate while the page size is still
-        // being checked.
-        Bool KernelPageIsTheTrackerPage() {
-            static const Bool answer = [] {
-                const long kernelPage = sysconf(_SC_PAGESIZE);
-                if (kernelPage == static_cast<long>(kPageBytes)) return true;
-                MGLOG_W("MGPipe: persistent-map mprotect tracking unavailable (kernel page %ld "
-                        "is not the tracker's %zu); persistent write maps fall back to the hash scan",
-                        kernelPage, kPageBytes);
-                return false;
-            }();
-            return answer;
-        }
-
         void InstallWriteFaultHandler() {
             // The operator's switch first (Config.h RecordArmTable::PersistentMprotect): off, the
             // handler is never installed, so nothing of this process's SIGSEGV is ever touched.
             if (MG_Config::RecordArm.PersistentMprotect == 0) return;
-            if (!KernelPageIsTheTrackerPage()) return;
-            Bool expected = false;
-            if (!g_segvInstalled.compare_exchange_strong(expected, true)) return;
-            struct sigaction action{};
-            action.sa_sigaction = &PersistentWriteFaultHandler;
-            sigemptyset(&action.sa_mask);
-            action.sa_flags = SA_SIGINFO;
-            if (sigaction(SIGSEGV, &action, &g_prevSegvAction) != 0) {
-                MGLOG_W("MGPipe: persistent-map mprotect tracking unavailable (sigaction "
-                        "failed); persistent write maps fall back to the hash scan");
-                g_prevSegvAction = {};
-                g_segvInstalled.store(false);
-            }
+            // The handler, its previous action and the page geometry must all be ready
+            // before another thread can register a protected range.
+            static const Bool installed = [] {
+                const auto& pages = MG_Util::SystemMemoryPages();
+                if (pages.Bytes == 0 || PersistentMapTracker::BlockBytes() % pages.Bytes != 0) {
+                    MGLOG_W("MGPipe: persistent-map mprotect tracking unavailable (unsupported kernel page %zu); "
+                            "persistent write maps fall back to the hash scan",
+                            pages.Bytes);
+                    return false;
+                }
+                g_trackerPages = pages;
+                struct sigaction action{};
+                action.sa_sigaction = &PersistentWriteFaultHandler;
+                sigemptyset(&action.sa_mask);
+                action.sa_flags = SA_SIGINFO;
+                if (sigaction(SIGSEGV, &action, &g_prevSegvAction) != 0) {
+                    MGLOG_W("MGPipe: persistent-map mprotect tracking unavailable (sigaction "
+                            "failed); persistent write maps fall back to the hash scan");
+                    g_prevSegvAction = {};
+                    return false;
+                }
+                g_segvInstalled.store(true, std::memory_order_release);
+                return true;
+            }();
+            (void)installed;
         }
 #else
         void InstallWriteFaultHandler() {}
@@ -487,6 +469,7 @@ namespace MobileGL::MG_Record {
             if (shadow == nullptr || rangeEnd <= rangeBegin) return false;
             InstallWriteFaultHandler();
             if (!MprotectArmLive()) return false;
+            const auto& pages = g_trackerPages;
             // WHICH WAY TO ALIGN IS A QUESTION OF OWNERSHIP, and the reason is a
             // process-killer: a protected page that holds FOREIGN bytes can be written by
             // a thread that does not run our handler - driver and runtime worker threads
@@ -531,15 +514,14 @@ namespace MobileGL::MG_Record {
             const uintptr_t shadowBase = UntagAddress(reinterpret_cast<uintptr_t>(shadow));
             const uintptr_t rawBegin = shadowBase + rangeBegin;
             const uintptr_t rawEnd = shadowBase + rangeEnd;
-            constexpr uintptr_t kPageMask = ~static_cast<uintptr_t>(kPageBytes - 1);
-            const Bool pageGranular = (shadowBase & (kPageBytes - 1)) == 0 && shadowExtent != 0 &&
-                                      (shadowExtent & (kPageBytes - 1)) == 0 && rangeEnd <= shadowExtent;
+            const Bool pageGranular = pages.AlignDown(shadowBase) == shadowBase && shadowExtent != 0 &&
+                                      pages.AlignDown(shadowExtent) == shadowExtent && rangeEnd <= shadowExtent;
             uintptr_t base = 0;
             uintptr_t end = 0;
             Bool outward = pageGranular;
             if (outward) {
-                base = rawBegin & kPageMask;
-                end = (rawEnd + kPageBytes - 1) & kPageMask;
+                base = pages.AlignDown(rawBegin);
+                end = pages.AlignUp(rawEnd);
                 // Already implied by rangeEnd <= shadowExtent and the extent's own page
                 // granularity; the clamp is kept because it is the line the ownership
                 // argument rests on, and it must not depend on a caller's arithmetic.
@@ -550,16 +532,16 @@ namespace MobileGL::MG_Record {
                 // was tracked inward before this round would otherwise fall off the tracker
                 // altogether - onto the hash arm, where as an untracked member it vetoes the
                 // epoch skip for every buffer in the process. It keeps the inward arm and
-                // its two hashed edges instead: the old cost, on the one ~256 MB map that
+                // its two hashed edges instead: the old cost, on the one large map that
                 // can pay it, and nothing else changes.
-                if (((end - base) >> kPageShift) > kMaxTrackedPages) outward = false;
+                if (pages.PageIndex(end - base) > kMaxTrackedPages) outward = false;
             }
             if (!outward) {
-                base = (rawBegin + kPageBytes - 1) & kPageMask;
-                end = rawEnd & kPageMask;
+                base = pages.AlignUp(rawBegin);
+                end = pages.AlignDown(rawEnd);
                 if (end < base) end = base;
             }
-            const SizeT pageCount = (end - base) >> kPageShift;
+            const SizeT pageCount = pages.PageIndex(end - base);
             if (pageCount > kMaxTrackedPages) {
                 MGLOG_W("MGPipe: persistent write map of %zu pages exceeds the mprotect "
                         "tracker's %zu-page capacity; this buffer falls back to the hash scan",
@@ -651,12 +633,12 @@ namespace MobileGL::MG_Record {
                 const uintptr_t tagged = reinterpret_cast<uintptr_t>(shadow);
                 MGLOG_I_ONCE("MGPipe: persistent-map tracker armed (first map): lifetime=%llu "
                              "allocator=MapAlignedAllocator shadow=0x%llx tag=0x%02llx extent=%zu "
-                             "range=[%zu,%zu) tracked=[0x%llx,0x%llx) pages=%zu align=%s "
+                             "range=[%zu,%zu) tracked=[0x%llx,0x%llx) page-bytes=%zu pages=%zu align=%s "
                              "handed-out-writable=yes (pages arm at the first push, never here)",
                              static_cast<unsigned long long>(lifetimeId), static_cast<unsigned long long>(tagged),
                              static_cast<unsigned long long>(tagged >> 56), shadowExtent, rangeBegin, rangeEnd,
-                             static_cast<unsigned long long>(base), static_cast<unsigned long long>(end), pageCount,
-                             outward ? "outward" : "inward");
+                             static_cast<unsigned long long>(base), static_cast<unsigned long long>(end), pages.Bytes,
+                             pageCount, outward ? "outward" : "inward");
                 return true;
             }
             MGLOG_W("MGPipe: the mprotect tracker is full (%zu live persistent write maps); "
@@ -861,12 +843,14 @@ namespace MobileGL::MG_Record {
     // device produced. A scratch slot, never one of the live ones - the handler scans
     // g_trackedMaps concurrently and a test may not publish a base into it.
     Bool PersistentMapTracker::OwnershipProbeForTest(uintptr_t slotBase, uintptr_t slotEnd, uintptr_t faultAddress,
-                                                     SizeT* pageIndexOut) {
+                                                     SizeT* pageIndexOut, SizeT pageBytes) {
         TrackedWriteMap probe;
         probe.base.store(slotBase, std::memory_order_relaxed);
         probe.end.store(slotEnd, std::memory_order_relaxed);
         SizeT pageIndex = 0;
-        const Bool owned = SlotOwnsFault(probe, faultAddress, pageIndex);
+        const auto pages =
+            pageBytes == 0 ? MG_Util::SystemMemoryPages() : MG_Util::MemoryPageGeometry::FromBytes(pageBytes);
+        const Bool owned = pages.Bytes != 0 && SlotOwnsFault(probe, faultAddress, pageIndex, pages);
         if (pageIndexOut != nullptr) *pageIndexOut = pageIndex;
         return owned;
     }
@@ -943,6 +927,7 @@ namespace MobileGL::MG_Record {
             tracked = it->second.tracked;
         }
         if (tracked != nullptr) {
+            const auto& pages = g_trackerPages;
             const uintptr_t trackedBase = tracked->base.load(std::memory_order_acquire);
             const uintptr_t trackedEnd = tracked->end.load(std::memory_order_acquire);
             // THE SAME NORMALIZATION TrackWriteMap PUBLISHED WITH (UntagAddress), because
@@ -1015,19 +1000,19 @@ namespace MobileGL::MG_Record {
                             tracked->pageBits[wordIndex].fetch_and(~(1ull << nextBit), std::memory_order_relaxed);
                             ++runEnd;
                         }
-                        mprotect(reinterpret_cast<void*>(trackedBase + (pageIndex << kPageShift)),
-                                 (runEnd - pageIndex) << kPageShift, PROT_READ);
+                        mprotect(reinterpret_cast<void*>(trackedBase + (pageIndex << pages.Shift)),
+                                 (runEnd - pageIndex) << pages.Shift, PROT_READ);
                         for (SizeT runPage = pageIndex; runPage < runEnd; ++runPage) {
                             // A faulted page's offset in buffer space is never negative
                             // (the span starts at or after the shadow base either way),
                             // but under outward alignment the head page can start before
                             // `begin` and the tail page runs past `end`; and a containing
                             // block starts before `begin` in any case (a block is 64 KB, a
-                            // page is 4 KB). The clamp is what keeps the push inside
+                            // page is at most one block). The clamp keeps the push inside
                             // [begin, end): a write to the shadow's own bytes outside the
                             // mapped range faults here too and ships, at worst, one block
                             // of the range redundantly.
-                            const Uint64 pageOffset = (trackedBase + (runPage << kPageShift)) - shadowBase;
+                            const Uint64 pageOffset = (trackedBase + (runPage << pages.Shift)) - shadowBase;
                             const Uint64 blockFloor = (pageOffset / blockBytes) * blockBytes;
                             const Uint64 blockStart = blockFloor < begin ? begin : blockFloor;
                             const Uint64 blockEnd = (end - blockStart) < blockBytes ? end : blockStart + blockBytes;

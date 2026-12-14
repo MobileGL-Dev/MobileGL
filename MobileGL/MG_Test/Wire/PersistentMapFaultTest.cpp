@@ -48,6 +48,7 @@
 #include <MG_State/GLState/BufferState/PersistentMapTracker.h>
 #include <MG_State/GLState/BufferState/PipeResource.h>
 #include <MG_Util/Debug/Log.h>
+#include <MG_Util/Miscellany/MemoryPage.h>
 
 #include <gtest/gtest.h>
 
@@ -72,7 +73,7 @@ namespace {
     using MobileGL::MG_State::GLState::MapAlignedData;
     using MobileGL::MG_State::GLState::ShadowAllocationBytesFor;
 
-    constexpr SizeT kPageBytes = 4096;
+    const SizeT kPageBytes = MobileGL::MG_Util::SystemMemoryPages().Bytes;
 
     // The device's own two numbers, from the E0a tombstone. Kept as literals, not as
     // "some pointer with the top byte set": the point of the case is that THESE two
@@ -137,11 +138,51 @@ TEST(PersistentMapFaultOwnership, UntagAddressClearsTheTopByteAndNothingBelowIt)
     // on x86-64, and both keep every bit under 56 meaningful.
     constexpr uintptr_t kBit55 = static_cast<uintptr_t>(1) << 55;
     EXPECT_EQ(PersistentMapTracker::UntagAddressForTest(kBit55), kBit55);
-    // A real pointer from this build's own allocator survives untouched, which is the
-    // property that makes the mask safe to run unguarded on a host with no tags at all.
+    // Heap pointers can carry tags on Android; their address bits must survive.
     MapAlignedData probe(kPageBytes);
     const auto real = reinterpret_cast<uintptr_t>(probe.data());
-    EXPECT_EQ(PersistentMapTracker::UntagAddressForTest(real), real);
+    EXPECT_EQ(PersistentMapTracker::UntagAddressForTest(real), real & static_cast<uintptr_t>(0x00ffffffffffffffull));
+}
+
+TEST(PersistentMapFaultOwnership, PageIndicesCoverBothFourAndSixteenKilobytePages) {
+    constexpr uintptr_t base = 0x10000000;
+    constexpr uintptr_t taggedBase = base | (static_cast<uintptr_t>(0xb4) << 56);
+    for (const SizeT bytes : {4096u, 16384u}) {
+        SCOPED_TRACE(bytes);
+        const auto pages = MobileGL::MG_Util::MemoryPageGeometry::FromBytes(bytes);
+        EXPECT_EQ(pages.AlignUp(1), bytes);
+        EXPECT_EQ(pages.AlignUp(bytes), bytes);
+        EXPECT_EQ(pages.AlignUp(bytes + 1), 2 * bytes);
+        EXPECT_EQ(pages.AlignDown(bytes - 1), 0u);
+        EXPECT_EQ(pages.AlignDown(bytes + 1), bytes);
+        const uintptr_t end = base + 65536 * bytes;
+        for (const SizeT offset : {SizeT{0}, bytes - 1, bytes, 65536 * bytes - 1}) {
+            SizeT index = ~SizeT{0};
+            EXPECT_TRUE(PersistentMapTracker::OwnershipProbeForTest(taggedBase, end, base + offset, &index, bytes));
+            EXPECT_EQ(index, offset / bytes);
+        }
+        EXPECT_FALSE(PersistentMapTracker::OwnershipProbeForTest(base, end, base - 1, nullptr, bytes));
+        EXPECT_FALSE(PersistentMapTracker::OwnershipProbeForTest(base, end, end, nullptr, bytes));
+    }
+    EXPECT_FALSE(PersistentMapTracker::OwnershipProbeForTest(base, base + 16384, base, nullptr, 12288));
+}
+
+TEST(PersistentMapAllocation, ShadowsOwnWholePagesAtBothEnds) {
+    const SizeT alignment = MobileGL::MG_State::GLState::ShadowAllocationAlignment();
+    for (const SizeT count : {SizeT{1}, alignment - 1, alignment, alignment + 1}) {
+        MapAlignedData store(count);
+        const SizeT extent = ShadowAllocationBytesFor(store.capacity());
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(store.data()) % alignment, 0u);
+        EXPECT_EQ(extent % alignment, 0u);
+        EXPECT_GE(extent, store.capacity());
+        EXPECT_LT(extent - store.capacity(), alignment);
+        store.front() = 0x5a;
+        store.back() = 0xa5;
+    }
+    EXPECT_EQ(ShadowAllocationBytesFor(0), 0u);
+    EXPECT_THROW(ShadowAllocationBytesFor(std::numeric_limits<SizeT>::max()), std::bad_array_new_length);
+    MobileGL::MG_State::GLState::MapAlignedAllocator<Uint64> allocator;
+    EXPECT_THROW(allocator.allocate(std::numeric_limits<SizeT>::max() / sizeof(Uint64) + 1), std::bad_array_new_length);
 }
 
 // An Adreno 619 (SM6375) kernel reported the application's write to a page the tracker had
@@ -177,7 +218,7 @@ namespace {
             detail = "no /proc/self/maps on this host";
             return true;
         }
-        const auto first = reinterpret_cast<uintptr_t>(begin);
+        const auto first = PersistentMapTracker::UntagAddressForTest(reinterpret_cast<uintptr_t>(begin));
         const uintptr_t last = first + bytes - 1;
         uintptr_t covered = first;
         Bool writable = true;
@@ -214,10 +255,10 @@ namespace {
 TEST(PersistentMapWritability, AMapHandsBackARangeWritableWithoutTheFaultHandler) {
     if (!PersistentMapTracker::MprotectArmAvailableForTest()) {
         GTEST_SKIP() << "no mprotect arm on this host (handler not installable, or the kernel "
-                        "page is not the tracker's 4 KB): nothing here can protect a page";
+                        "page size is unsupported): nothing here can protect a page";
     }
     // Eight pages, so a per-page protection bug cannot hide inside one page's rounding.
-    constexpr SizeT kBytes = 8u * kPageBytes;
+    const SizeT kBytes = 8u * kPageBytes;
     MapAlignedData store(kBytes);
     ASSERT_EQ(reinterpret_cast<uintptr_t>(store.data()) % kPageBytes, 0u);
     constexpr Uint64 kId = ~0ull - 21u;
@@ -267,7 +308,7 @@ TEST(PersistentMapWritability, RegistrationLeavesEveryPageOfTheRangeReadWrite) {
     if (!PersistentMapTracker::MprotectArmAvailableForTest()) {
         GTEST_SKIP() << "no mprotect arm on this host";
     }
-    constexpr SizeT kBytes = 8u * kPageBytes;
+    const SizeT kBytes = 8u * kPageBytes;
     MapAlignedData store(kBytes);
     constexpr Uint64 kId = ~0ull - 22u;
     const auto* slot =
@@ -287,7 +328,7 @@ TEST(PersistentMapWritability, AnArmedPageIsStillAnsweredByTheHandlerAndMadeWrit
     if (!PersistentMapTracker::MprotectArmAvailableForTest()) {
         GTEST_SKIP() << "no mprotect arm on this host";
     }
-    constexpr SizeT kBytes = 2u * kPageBytes;
+    const SizeT kBytes = 2u * kPageBytes;
     MapAlignedData store(kBytes);
     constexpr Uint64 kId = ~0ull - 23u;
     const auto* slot =
@@ -306,6 +347,40 @@ TEST(PersistentMapWritability, AnArmedPageIsStillAnsweredByTheHandlerAndMadeWrit
            "is comparing two different address spaces again";
     EXPECT_EQ(store[16], 0x5A);
     PersistentMapTracker::UntrackForTest(kId);
+}
+
+TEST(PersistentMapWritability, EachKernelPageFaultsOncePerArmAndRetirementRestoresWrites) {
+    if (!PersistentMapTracker::MprotectArmAvailableForTest()) GTEST_SKIP() << "no mprotect arm on this host";
+    MapAlignedData store(kPageBytes + 1);
+    MapAlignedData neighbor(kPageBytes);
+    const SizeT extent = ShadowAllocationBytesFor(store.capacity());
+    constexpr Uint64 kId = ~0ull - 24u;
+    const auto* slot = PersistentMapTracker::TrackForTest(kId, store.data(), 0, store.size(), extent);
+    ASSERT_NE(slot, nullptr);
+    ASSERT_EQ(slot->pageCount, 2u);
+    slot->pageBits[0].store(0);
+    ASSERT_EQ(::mprotect(store.data(), extent, PROT_READ), 0);
+    Uint64 epoch = PersistentMapTracker::FaultEpochForTest();
+    store[0] = 1;
+    EXPECT_EQ(PersistentMapTracker::FaultEpochForTest(), epoch + 1);
+    store[kPageBytes - 1] = 2;
+    EXPECT_EQ(PersistentMapTracker::FaultEpochForTest(), epoch + 1);
+    store[kPageBytes] = 3;
+    EXPECT_EQ(PersistentMapTracker::FaultEpochForTest(), epoch + 2);
+    EXPECT_EQ(slot->pageBits[0].load() & 3u, 3u);
+    neighbor.front() = 4;
+    neighbor.back() = 5;
+    EXPECT_EQ(PersistentMapTracker::FaultEpochForTest(), epoch + 2);
+
+    slot->pageBits[0].store(0);
+    ASSERT_EQ(::mprotect(store.data(), extent, PROT_READ), 0);
+    store[kPageBytes] = 6;
+    EXPECT_EQ(PersistentMapTracker::FaultEpochForTest(), epoch + 3);
+    PersistentMapTracker::UntrackForTest(kId);
+    epoch = PersistentMapTracker::FaultEpochForTest();
+    store.front() = 7;
+    store.back() = 8;
+    EXPECT_EQ(PersistentMapTracker::FaultEpochForTest(), epoch);
 }
 
 #endif // !_WIN32

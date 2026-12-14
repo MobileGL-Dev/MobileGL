@@ -8,9 +8,11 @@
 
 #pragma once
 #include <Includes.h>
+#include <MG_Util/Miscellany/MemoryPage.h>
 #include <MG_Util/Types.h>
 #include <atomic>
 #include <bit>
+#include <limits>
 #include <new>
 #include <utility>
 #include <vector>
@@ -29,40 +31,21 @@ namespace MobileGL::MG_State::GLState {
     // MG_Util/ShaderTranspiler/Types.h.
     inline constexpr SizeT MIN_MAP_BUFFER_ALIGNMENT = 64;
 
-    // The shadow's ALLOCATION alignment is a full page, not the advertised 64: a
-    // page-aligned shadow (page-granular in SIZE as well, in a split build - see
-    // ShadowAllocationBytesFor) owns every byte of every page it occupies, which is what
-    // lets the persistent-map mprotect tracker write-protect the mapped range's containing
-    // pages without ever covering a neighbor allocation's byte (a foreign thread with
-    // signals blocked faulting on a shared page is a process kill).
-    // GL_MIN_MAP_BUFFER_ALIGNMENT keeps answering 64 - over-aligning an allocation is
-    // invisible to the application, and a glMapBufferRange base that is page-aligned is
-    // 64-aligned. The cost is allocator rounding on small buffers, paid so the tracker
-    // never has to make the unsafe choice.
-    inline constexpr SizeT SHADOW_ALLOCATION_ALIGNMENT = 4096;
-
-    // The bytes one shadow allocation actually asks the heap for, from the count std::vector
-    // asked the allocator for. In a split build the SIZE is rounded up to a whole number of
-    // SHADOW_ALLOCATION_ALIGNMENT pages, not just the base: alignment alone puts the first
-    // byte on a page boundary but lets the LAST page end mid-way, and whatever the heap
-    // packs after it shares that page. The persistent-map tracker then had to align its
-    // protected range inward and hash the partial-page edges on every draw (8.5% of the
-    // client thread at VD12 in XXH3, on nearly every buffer - almost no mapped end is
-    // page-aligned). With a page-granular size every byte of [base, base + this) is this
-    // allocation's own, so the tracker can protect the mapped range's containing pages
-    // outward and there are no edges to hash. ONE function for the allocator and for
-    // PipeResource::ShadowAllocationBytes(), because the extent the tracker widens into may
-    // never exceed what was allocated. The pull build keeps the exact count and does not
-    // see this function at all: it has no tracker to spend the rounding on, and G1 holds
-    // its symbol set and .text byte-identical only if allocate()'s own text does not move.
-    inline constexpr SizeT ShadowAllocationBytesFor(SizeT count) {
-        return (count + SHADOW_ALLOCATION_ALIGNMENT - 1) & ~(SHADOW_ALLOCATION_ALIGNMENT - 1);
+    // A shadow owns whole kernel pages so write protection cannot cover a neighbor's
+    // bytes. A failed query preserves allocation behavior but disables the tracker.
+    inline SizeT ShadowAllocationAlignment() {
+        const SizeT pageBytes = MG_Util::SystemMemoryPages().Bytes;
+        return pageBytes < 4096 ? 4096 : pageBytes;
     }
 
-    // Allocator that gives every allocation SHADOW_ALLOCATION_ALIGNMENT (and, in a split
-    // build, a page-granular size - see ShadowAllocationBytesFor). Deliberately minimal: the
-    // vectors it backs hold raw bytes and are only ever sized, so allocate/deallocate plus the
-    // rebinding and equality boilerplate std::vector requires is the whole interface.
+    // The allocation and its reported extent must use the same rounded byte count.
+    inline SizeT ShadowAllocationBytesFor(SizeT count) {
+        const SizeT alignment = ShadowAllocationAlignment();
+        if (count > std::numeric_limits<SizeT>::max() - (alignment - 1)) throw std::bad_array_new_length();
+        return (count + alignment - 1) & ~(alignment - 1);
+    }
+
+    // Aligned bases and rounded extents keep both ends inside this allocation's pages.
     template <typename T>
     struct MapAlignedAllocator {
         using value_type = T;
@@ -73,11 +56,12 @@ namespace MobileGL::MG_State::GLState {
 
         T* allocate(SizeT count) {
             if (count == 0) return nullptr;
+            if (count > std::numeric_limits<SizeT>::max() / sizeof(T)) throw std::bad_array_new_length();
             return static_cast<T*>(::operator new(ShadowAllocationBytesFor(count * sizeof(T)),
-                                                  std::align_val_t{SHADOW_ALLOCATION_ALIGNMENT}));
+                                                  std::align_val_t{ShadowAllocationAlignment()}));
         }
         void deallocate(T* pointer, SizeT) noexcept {
-            ::operator delete(pointer, std::align_val_t{SHADOW_ALLOCATION_ALIGNMENT});
+            ::operator delete(pointer, std::align_val_t{ShadowAllocationAlignment()});
         }
 
         template <typename U>
@@ -183,7 +167,7 @@ namespace MobileGL::MG_State::GLState {
 
         // The extent of the shadow's heap allocation in bytes, as ResizeShadow asked for
         // it: every byte of [Bytes(), Bytes() + this) belongs to this shadow and to
-        // nothing else, and the extent is a whole number of SHADOW_ALLOCATION_ALIGNMENT
+        // nothing else, and the extent is a whole number of ShadowAllocationAlignment()
         // pages. This is what lets the persistent-map tracker protect the mapped range's
         // containing pages OUTWARD without ever covering a byte it does not own (a
         // foreign thread with signals blocked faulting on a shared page is a process
