@@ -20,6 +20,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(extmem_probe LANGUAGES CXX)
 
+if(ANDROID)
+    add_link_options("LINKER:-z,max-page-size=16384" "LINKER:-z,common-page-size=16384")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
