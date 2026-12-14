@@ -76,7 +76,7 @@ namespace MobileGL::MG_Record {
         // failed the page-granular test). There the two partial-page edge spans are
         // never protected, so nothing faults for them; pushing their blocks
         // unconditionally measured ~2 x 64 KB x every draw for a hot unaligned buffer
-        // (112 MB/frame). They are hashed per push instead - 8 KB of XXH3 at worst - and
+        // (112 MB/frame). They are hashed per push instead - less than two pages - and
         // their containing block ships only on a change. A page-granular shadow (every
         // shadow the allocator hands out in a split build) is aligned OUTWARD and has no
         // edges, so these are never read for it - that per-draw XXH3 was 8.5% of the
@@ -160,7 +160,7 @@ namespace MobileGL::MG_Record {
         // Unit tests only: the mprotect arm's white-box surface, for the alignment cases
         // (SplitBufferTest) that the public GL surface cannot see - which pages a map
         // protected is not observable through any push count. MprotectArmAvailableForTest
-        // is the arm's precondition (handler installable, kernel page == tracker page);
+        // is the arm's precondition (handler installable, supported kernel page size);
         // a case that needs the arm skips on it rather than going red on a host that has
         // no arm. TrackedSlotForTest reads a member's live slot (nullptr on the hash arm).
         // TrackForTest / UntrackForTest register an arbitrary range with an arbitrary
@@ -183,7 +183,7 @@ namespace MobileGL::MG_Record {
         // own two addresses instead of the defect being reachable only on the phone.
         static uintptr_t UntagAddressForTest(uintptr_t address);
         static Bool OwnershipProbeForTest(uintptr_t slotBase, uintptr_t slotEnd, uintptr_t faultAddress,
-                                          SizeT* pageIndexOut);
+                                          SizeT* pageIndexOut, SizeT pageBytes = 0);
         // Unit tests only: whether the handler considers a fault with this si_code at all.
         static Bool ClaimsFaultCodeForTest(int siCode);
         // Unit tests and device triage: how many SEGV_ACCERRs the handler chained away as

@@ -211,6 +211,11 @@ offscreen server, `libMobileGLServer.so`) under the APK's `lib/arm64-v8a/`. `lib
 is an executable ([server.md](server.md#the-server-executable)); extract native libraries at install
 time (`useLegacyPackaging = true`) so it exists on disk.
 
+Android builds support both 4 KB and 16 KB pages. Shadow allocations and persistent-map
+write protection follow the system page size at run time. For 16 KB validation, confirm
+`adb shell getconf PAGE_SIZE` returns `16384`, then check native binaries and APK packaging
+with the tools in the [Android page-size guide](https://developer.android.com/guide/practices/page-sizes).
+
 ## Android plugin APK
 
 The Gradle project is `android-plugin/` (root project `MobileGLPlugin`, modules `:app` and

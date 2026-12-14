@@ -591,19 +591,20 @@ TEST_F(SplitBufferSet, TheAdoptTierIsSettledAtTheHandshakeAndNeverFatal) {
 // A sub-page map used to register with an EMPTY interior and two hashed edges; now it is
 // one protected page, and a write through the pointer FAULTS - which is the whole point.
 TEST_F(SplitBufferSet, ASubPageMapIsOneProtectedPageAndAWriteThroughItFaults) {
+    const SizeT pageBytes = MG_Util::SystemMemoryPages().Bytes;
     if (!PersistentMapTracker::MprotectArmAvailableForTest()) {
         GTEST_SKIP() << "no mprotect arm on this host (handler not installable, or the kernel "
-                        "page is not the tracker's 4 KB); the hash arm serves every map here";
+                        "page size is unsupported); the hash arm serves every map here";
     }
     constexpr SizeT kSize = 100; // well under a page, and not a multiple of anything
     auto buffer = MakeBuffer(26u, kSize);
-    ASSERT_EQ(buffer->ShadowAllocationBytes() % 4096u, 0u)
+    ASSERT_EQ(buffer->ShadowAllocationBytes() % pageBytes, 0u)
         << "the split build's shadow allocator rounds the SIZE to whole pages, not just the base";
     ASSERT_GE(buffer->ShadowAllocationBytes(), kSize);
     auto* mapped = static_cast<Uint8*>(buffer->AcquireMemoryRange(
         Range1D{0, kSize}, BufferMappingAccessBit::Write | BufferMappingAccessBit::Persistent));
     ASSERT_NE(mapped, nullptr);
-    ASSERT_EQ(reinterpret_cast<uintptr_t>(mapped) % 4096u, 0u) << "the shadow base is page-aligned";
+    ASSERT_EQ(reinterpret_cast<uintptr_t>(mapped) % pageBytes, 0u) << "the shadow base is page-aligned";
 
     const auto* slot = PersistentMapTracker::TrackedSlotForTest(*buffer);
     ASSERT_NE(slot, nullptr) << "a page-aligned, page-granular shadow registers on the mprotect arm";
@@ -612,9 +613,10 @@ TEST_F(SplitBufferSet, ASubPageMapIsOneProtectedPageAndAWriteThroughItFaults) {
     EXPECT_FALSE(slot->hasEdges) << "outward alignment leaves no unprotected edge bytes to hash";
     const uintptr_t base = slot->base.load();
     const uintptr_t end = slot->end.load();
-    EXPECT_EQ(base, reinterpret_cast<uintptr_t>(mapped));
-    EXPECT_EQ(end, base + 4096u);
-    EXPECT_LE(end, reinterpret_cast<uintptr_t>(mapped) + buffer->ShadowAllocationBytes())
+    const uintptr_t mappedBase = PersistentMapTracker::UntagAddressForTest(reinterpret_cast<uintptr_t>(mapped));
+    EXPECT_EQ(base, mappedBase);
+    EXPECT_EQ(end, base + pageBytes);
+    EXPECT_LE(end, mappedBase + buffer->ShadowAllocationBytes())
         << "the protected span never runs past the shadow's own allocation";
 
     // Fresh state ships everything once, then re-arms; with nothing written a second push
@@ -649,39 +651,40 @@ TEST_F(SplitBufferSet, ASubPageMapIsOneProtectedPageAndAWriteThroughItFaults) {
 // only way to reach it on this build - whose allocator never hands out such a shadow - is
 // to register a range by hand with a base or an extent the tracker cannot vouch for.
 TEST_F(SplitBufferSet, AShadowThatFailsThePageGranularTestKeepsTheInwardAlignmentAndItsEdges) {
+    const SizeT pageBytes = MG_Util::SystemMemoryPages().Bytes;
     if (!PersistentMapTracker::MprotectArmAvailableForTest()) {
         GTEST_SKIP() << "no mprotect arm on this host (handler not installable, or the kernel "
-                        "page is not the tracker's 4 KB); the hash arm serves every map here";
+                        "page size is unsupported); the hash arm serves every map here";
     }
     // Three whole pages from the shadow allocator itself: page-aligned, page-granular.
-    MG_State::GLState::MapAlignedData store(3u * 4096u);
-    const auto storeBase = reinterpret_cast<uintptr_t>(store.data());
-    ASSERT_EQ(storeBase % 4096u, 0u);
+    MG_State::GLState::MapAlignedData store(3u * pageBytes);
+    const auto storeBase = PersistentMapTracker::UntagAddressForTest(reinterpret_cast<uintptr_t>(store.data()));
+    ASSERT_EQ(storeBase % pageBytes, 0u);
     const SizeT extent = MG_State::GLState::ShadowAllocationBytesFor(store.capacity());
-    ASSERT_EQ(extent, 3u * 4096u);
+    ASSERT_EQ(extent, 3u * pageBytes);
     // Never a real buffer's id: BufferObject lifetime ids count up from 1.
     constexpr Uint64 kId = ~0ull - 7u;
 
     // An UNALIGNED base (the shadow's own storage, offset by 64) with a range of two pages:
     // only the one page fully inside [base+64, base+64+8192) is protected, both ends are
     // edges - the pre-round-3 shape, and still the safe answer for a base like this.
-    const auto* slot = PersistentMapTracker::TrackForTest(kId, store.data() + 64, 0, 2u * 4096u, extent);
+    const auto* slot = PersistentMapTracker::TrackForTest(kId, store.data() + 64, 0, 2u * pageBytes, extent);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(slot->pageCount, 1u);
     EXPECT_TRUE(slot->hasEdges);
-    EXPECT_EQ(slot->base.load(), storeBase + 4096u);
-    EXPECT_EQ(slot->end.load(), storeBase + 2u * 4096u);
+    EXPECT_EQ(slot->base.load(), storeBase + pageBytes);
+    EXPECT_EQ(slot->end.load(), storeBase + 2u * pageBytes);
     PersistentMapTracker::UntrackForTest(kId);
 
     // An aligned base with an extent the caller could NOT vouch for (0): inward as well.
-    slot = PersistentMapTracker::TrackForTest(kId, store.data(), 64, 2u * 4096u + 64, 0);
+    slot = PersistentMapTracker::TrackForTest(kId, store.data(), 64, 2u * pageBytes + 64, 0);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(slot->pageCount, 1u);
     EXPECT_TRUE(slot->hasEdges);
     PersistentMapTracker::UntrackForTest(kId);
 
     // A range that runs PAST the extent it was told about is never widened into it.
-    slot = PersistentMapTracker::TrackForTest(kId, store.data(), 64, 2u * 4096u + 64, 2u * 4096u);
+    slot = PersistentMapTracker::TrackForTest(kId, store.data(), 64, 2u * pageBytes + 64, 2u * pageBytes);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(slot->pageCount, 1u);
     EXPECT_TRUE(slot->hasEdges);
@@ -689,7 +692,7 @@ TEST_F(SplitBufferSet, AShadowThatFailsThePageGranularTestKeepsTheInwardAlignmen
 
     // And the same range on the same aligned base with the TRUE extent widens outward to
     // its three containing pages - exactly the extent, so the clamp sits on its boundary.
-    slot = PersistentMapTracker::TrackForTest(kId, store.data(), 64, 2u * 4096u + 64, extent);
+    slot = PersistentMapTracker::TrackForTest(kId, store.data(), 64, 2u * pageBytes + 64, extent);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(slot->pageCount, 3u);
     EXPECT_FALSE(slot->hasEdges);
@@ -707,24 +710,25 @@ TEST_F(SplitBufferSet, AShadowThatFailsThePageGranularTestKeepsTheInwardAlignmen
 // handler has not met - FCL is a JVM. Off, a new map is refused by the arm (the hash scan serves
 // it) even after the handler went in; back on, the same registration is tracked again.
 TEST_F(SplitBufferSet, TheMprotectSwitchSendsEveryNewMapToTheHashScan) {
+    const SizeT pageBytes = MG_Util::SystemMemoryPages().Bytes;
     if (!PersistentMapTracker::MprotectArmAvailableForTest()) {
         GTEST_SKIP() << "no mprotect arm on this host (handler not installable, or the kernel "
-                        "page is not the tracker's 4 KB); the hash arm serves every map here";
+                        "page size is unsupported); the hash arm serves every map here";
     }
-    MG_State::GLState::MapAlignedData store(2u * 4096u);
+    MG_State::GLState::MapAlignedData store(2u * pageBytes);
     const SizeT extent = MG_State::GLState::ShadowAllocationBytesFor(store.capacity());
     constexpr Uint64 kId = ~0ull - 11u;
 
     const Uint32 saved = MG_Config::RecordArm.PersistentMprotect;
     MG_Config::RecordArm.PersistentMprotect = 0;
     EXPECT_FALSE(PersistentMapTracker::MprotectArmAvailableForTest());
-    EXPECT_EQ(PersistentMapTracker::TrackForTest(kId, store.data(), 0, 2u * 4096u, extent), nullptr)
+    EXPECT_EQ(PersistentMapTracker::TrackForTest(kId, store.data(), 0, 2u * pageBytes, extent), nullptr)
         << "the switch is off and the arm still took a new map";
     MG_Config::RecordArm.PersistentMprotect = saved;
 
     // The positive control: the same registration, switch back on, is the arm's.
     ASSERT_TRUE(PersistentMapTracker::MprotectArmAvailableForTest());
-    const auto* slot = PersistentMapTracker::TrackForTest(kId, store.data(), 0, 2u * 4096u, extent);
+    const auto* slot = PersistentMapTracker::TrackForTest(kId, store.data(), 0, 2u * pageBytes, extent);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(slot->pageCount, 2u);
     PersistentMapTracker::UntrackForTest(kId);
@@ -742,11 +746,12 @@ TEST_F(SplitBufferSet, TheMprotectSwitchSendsEveryNewMapToTheHashScan) {
 // to the unbound one must ship before the draw that binds it. Driven through
 // PushDrawConsumers itself - PushPersistentMapsBeforeVerb never reaches the skip.
 TEST_F(SplitBufferSet, AFaultedMapTheDrawDidNotBindStillShipsBeforeTheDrawThatDoes) {
+    const SizeT pageBytes = MG_Util::SystemMemoryPages().Bytes;
     if (!PersistentMapTracker::MprotectArmAvailableForTest()) {
         GTEST_SKIP() << "no mprotect arm on this host (handler not installable, or the kernel "
-                        "page is not the tracker's 4 KB); the hash arm serves every map here";
+                        "page size is unsupported); the hash arm serves every map here";
     }
-    constexpr SizeT kSize = 4096; // one page, one block each
+    const SizeT kSize = pageBytes; // one page, one block each
     auto a = MakeBuffer(29u, kSize);
     auto b = MakeBuffer(30u, kSize);
     auto* aMapped = static_cast<Uint8*>(

@@ -8,6 +8,10 @@
 
 cmake_minimum_required(VERSION 3.24)
 project(P5fDevicePixels LANGUAGES C CXX)
+if(ANDROID)
+    add_link_options("LINKER:-z,max-page-size=16384" "LINKER:-z,common-page-size=16384")
+endif()
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 foreach(required MOBILEGL_SOURCE MOBILEGL_LIBRARY GTEST_SOURCE)

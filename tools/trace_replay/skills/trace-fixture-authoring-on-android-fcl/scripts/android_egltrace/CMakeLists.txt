@@ -10,6 +10,10 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project(mobilegl_android_egltrace)
 
+if(ANDROID)
+    add_link_options("LINKER:-z,max-page-size=16384" "LINKER:-z,common-page-size=16384")
+endif()
+
 set(APITRACE_ROOT "" CACHE PATH "Path to apitrace source tree")
 set(PATCHED_EGLTRACE_CPP "" CACHE FILEPATH "Generated and patched egltrace.cpp")
 set(PATCHED_GLPROC_EGL_CPP "" CACHE FILEPATH "Patched glproc_egl.cpp")
