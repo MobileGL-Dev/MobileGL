@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # MobileGL - tools/trace_replay/skills/trace-fixture-authoring-on-android-fcl/scripts/package_capture_fixture.py
-# Copyright (c) 2025-2026 MobileGL-Dev
+# Copyright (c) 2025-2027 MobileGL-Dev
 # Licensed under the GNU Lesser General Public License v3.0:
 #   https://www.gnu.org/licenses/gpl-3.0.txt
 #   https://www.gnu.org/licenses/lgpl-3.0.txt

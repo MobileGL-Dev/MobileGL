@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # MobileGL - scripts/gen_pipe.py
-# Copyright (c) 2025-2026 MobileGL-Dev
+# Copyright (c) 2025-2027 MobileGL-Dev
 # Licensed under the GNU Lesser General Public License v3.0:
 #   https://www.gnu.org/licenses/gpl-3.0.txt
 #   https://www.gnu.org/licenses/lgpl-3.0.txt
@@ -48,7 +48,7 @@ INVENTORY = os.path.join(REPO_ROOT, "scripts", "data", "backend_read_inventory.m
 FUNCTION_TABLE_HEADER = os.path.join(REPO_ROOT, "MobileGL", "MG_Backend", "BackendFunctions.h")
 
 GENERATED_BANNER = """// MobileGL - MobileGL/MG_Pipe/generated/{name}
-// Copyright (c) 2025-2026 MobileGL-Dev
+// Copyright (c) 2025-2027 MobileGL-Dev
 // Licensed under the GNU Lesser General Public License v3.0:
 //   https://www.gnu.org/licenses/gpl-3.0.txt
 //   https://www.gnu.org/licenses/lgpl-3.0.txt

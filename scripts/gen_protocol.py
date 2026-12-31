@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # MobileGL - scripts/gen_protocol.py
-# Copyright (c) 2025-2026 MobileGL-Dev
+# Copyright (c) 2025-2027 MobileGL-Dev
 # Licensed under the GNU Lesser General Public License v3.0:
 #   https://www.gnu.org/licenses/gpl-3.0.txt
 #   https://www.gnu.org/licenses/lgpl-3.0.txt
@@ -47,7 +47,7 @@ SUBMODULE = REPO_ROOT / "3rdparty" / "flatbuffers"
 
 LICENSE_HEADER = """\
 // MobileGL - MobileGL/MG_Remote/Protocol/generated/protocol_generated.h
-// Copyright (c) 2025-2026 MobileGL-Dev
+// Copyright (c) 2025-2027 MobileGL-Dev
 // Licensed under the GNU Lesser General Public License v3.0:
 //   https://www.gnu.org/licenses/gpl-3.0.txt
 //   https://www.gnu.org/licenses/lgpl-3.0.txt

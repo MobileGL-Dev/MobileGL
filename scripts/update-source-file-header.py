@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # MobileGL - scripts/update-source-file-header.py
-# Copyright (c) 2025-2026 MobileGL-Dev
+# Copyright (c) 2025-2027 MobileGL-Dev
 # Licensed under the GNU Lesser General Public License v3.0:
 #   https://www.gnu.org/licenses/gpl-3.0.txt
 #   https://www.gnu.org/licenses/lgpl-3.0.txt
@@ -27,7 +27,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MARKER = "End of Source File Header"
 HEADER = """{c} MobileGL - {path}
-{c} Copyright (c) 2025-2026 MobileGL-Dev
+{c} Copyright (c) 2025-2027 MobileGL-Dev
 {c} Licensed under the GNU Lesser General Public License v3.0:
 {c}   https://www.gnu.org/licenses/gpl-3.0.txt
 {c}   https://www.gnu.org/licenses/lgpl-3.0.txt

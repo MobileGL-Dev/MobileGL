@@ -1,5 +1,5 @@
 // MobileGL - MobileGL/MG_Impl/Pipe/ClientFetchPlan.h
-// Copyright (c) 2025-2026 MobileGL-Dev
+// Copyright (c) 2025-2027 MobileGL-Dev
 // Licensed under the GNU Lesser General Public License v3.0
 // SPDX-License-Identifier: LGPL-3.0-only
 // End of Source File Header
