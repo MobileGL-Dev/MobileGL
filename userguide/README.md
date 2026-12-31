@@ -42,7 +42,7 @@ is in [topology.md](topology.md#platform-support).
 
 - `GL_RENDERER` starts with `Espryt (MobileGL Core)` or `Magma (MobileGL Core)`.
 - `GL_VENDOR` contains `MobileGL-Dev`.
-- `GL_VERSION` looks like `4.6.0 MobileGL 26.12-dev, Direct (GLES) Backend, GIT@<hash>` (or
+- `GL_VERSION` looks like `4.6.0 MobileGL 27.01-dev, Direct (GLES) Backend, GIT@<hash>` (or
   `Direct (Vulkan)`).
 - In Minecraft, the F3 screen shows these strings.
 - The log says `Config: Active backend type set to DirectGLES` (or `DirectVulkan`). Where the log is:

@@ -79,8 +79,8 @@ val releaseSigningReady = signingStoreFile.exists()
     && !signingKeyPassword.isNullOrEmpty()
 val debuggableRelease = (findProperty("mobilegl.debuggableRelease") ?: "false").toString().toBoolean()
 
-val mobileGlVersionMajor = 26
-val mobileGlVersionMinor = 12
+val mobileGlVersionMajor = 27
+val mobileGlVersionMinor = 1
 val mobileGlGitShortHash = runGit("rev-parse", "--short=7", "HEAD") ?: "nogit"
 val mobileGlMonthlyRevision = runGit(
     "rev-list",
